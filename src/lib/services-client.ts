@@ -20,6 +20,7 @@ interface BackendServiceListing {
   photoUrl: string | null;
   verified: boolean;
   status: BackendContentItemState;
+  isPublished: boolean;
   createdAt: string;
   updatedAt: string;
   // Only present on routes that include the provider relation
@@ -40,6 +41,7 @@ function toFrontendService(b: BackendServiceListing): ServiceListing {
     photoUrl: b.photoUrl ?? undefined,
     verified: b.verified,
     status: STATUS_TO_FRONTEND[b.status],
+    isPublished: b.isPublished,
   };
 }
 
@@ -111,6 +113,15 @@ export async function apiUpdateServiceListing(
   const result = await apiAuthedRequest<BackendServiceListing>(`/services/${id}`, {
     method: "PATCH",
     body: JSON.stringify(patch),
+  });
+  return toFrontendService(result);
+}
+
+/** Shows or hides a service without deleting it. Needs no re-review. */
+export async function apiSetServicePublished(id: string, isPublished: boolean): Promise<ServiceListing> {
+  const result = await apiAuthedRequest<BackendServiceListing>(`/services/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ isPublished }),
   });
   return toFrontendService(result);
 }

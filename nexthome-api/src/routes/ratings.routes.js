@@ -39,7 +39,8 @@ router.post(
     }
 
     const ratee = await prisma.user.findUnique({ where: { id: rateeId } });
-    if (!ratee) {
+    // A deleted (anonymised) account is gone as far as new ratings go.
+    if (!ratee || ratee.anonymizedAt) {
       return res.status(404).json({ message: "That user doesn't exist." });
     }
 

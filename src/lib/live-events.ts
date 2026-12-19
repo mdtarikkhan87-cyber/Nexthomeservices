@@ -25,6 +25,8 @@ export interface AccountUpdatedEvent {
   phone?: string | null;
   phoneVerified?: boolean;
   emailVerified?: boolean;
+  /** ISO date when the account was just scheduled for deletion; null when that was cancelled. */
+  deletionScheduledFor?: string | null;
   actor: LiveActor;
 }
 
@@ -53,6 +55,7 @@ export interface ServiceUpdatedEvent {
   id: string;
   category?: string;
   status?: "pending_review" | "live" | "rejected";
+  isPublished?: boolean;
   verified?: boolean;
   removed?: boolean;
   actor: LiveActor;
@@ -62,6 +65,7 @@ export interface AdUpdatedEvent {
   id: string;
   headline?: string;
   status?: "pending_review" | "live" | "rejected";
+  isPublished?: boolean;
   placement?: string | null;
   removed?: boolean;
   actor: LiveActor;

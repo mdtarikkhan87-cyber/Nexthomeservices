@@ -81,6 +81,9 @@ export function LiveUpdates() {
       ...(e.phone !== undefined && { phone: e.phone ?? undefined }),
       ...(e.phoneVerified !== undefined && { phoneVerified: e.phoneVerified }),
       ...(e.emailVerified !== undefined && { emailVerified: e.emailVerified }),
+      // Deletion asked for / cancelled in another tab: this tab follows (the cancel
+      // screen appears, or goes away).
+      ...(e.deletionScheduledFor !== undefined && { deletionScheduledFor: e.deletionScheduledFor ?? undefined }),
     });
   });
 

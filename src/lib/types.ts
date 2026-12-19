@@ -291,6 +291,9 @@ export interface ServiceListing {
   photoUrl?: string;
   verified: boolean;
   status: ContentItemState;
+  /** Owner-controlled visibility, like PropertyListing.isPublished. A service
+      is public only when it is live AND published; absent means published. */
+  isPublished?: boolean;
 }
 
 export interface Advertisement {
@@ -298,6 +301,9 @@ export interface Advertisement {
   imageUrl: string;
   headline: string;
   linkUrl: string;
+  /** Owner-controlled visibility, like PropertyListing.isPublished. An ad is
+      public only when it is live AND published; absent means published. */
+  isPublished?: boolean;
   /** Admin-assigned; null until an admin sets one (PRD §9 — Admin phase,
       not yet built). An advertiser only ever submits the creative. */
   placement?: string;

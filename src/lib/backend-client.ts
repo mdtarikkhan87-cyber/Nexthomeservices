@@ -32,6 +32,9 @@ interface BackendUser {
   emailVerifiedAt: string | null;
   createdAt: string;
   roles: BackendUserRole[];
+  /** Set while the account is scheduled for deletion (see apiDeleteAccount). */
+  deletionRequestedAt?: string | null;
+  deletionScheduledFor?: string | null;
 }
 
 const ROLE_TO_BACKEND: Record<RoleName, BackendRoleName> = {
@@ -86,10 +89,25 @@ function toFrontendRoles(backendRoles: BackendUserRole[]): HeldRole[] {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** Machine-readable reason from the API, e.g. "ACCOUNT_PENDING_DELETION". */
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
+}
+
+// An account that has asked to be deleted can only see itself, cancel, and log
+// out; every other request is refused with this code. Rather than every page
+// handling that error, the auth provider registers ONE handler here, and
+// request() calls it for any refused call, so the app shows the "scheduled for
+// deletion, cancel?" screen instead of an error (see PendingDeletionGate).
+export const ACCOUNT_PENDING_DELETION = "ACCOUNT_PENDING_DELETION";
+type PendingDeletionHandler = (deletionScheduledFor: string | undefined) => void;
+let pendingDeletionHandler: PendingDeletionHandler | null = null;
+export function setPendingDeletionHandler(handler: PendingDeletionHandler | null) {
+  pendingDeletionHandler = handler;
 }
 
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -109,7 +127,10 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
     // Validator failures come back as { errors: [{ msg }] } with no `message`:
     // show the first specific reason rather than a bare status code.
     const reason = Array.isArray(body.errors) ? body.errors.find((e: { msg?: string }) => e.msg && e.msg !== "Invalid value")?.msg : undefined;
-    throw new ApiError(res.status, body.message || reason || `Request failed with status ${res.status}`);
+    if (res.status === 403 && body.code === ACCOUNT_PENDING_DELETION) {
+      pendingDeletionHandler?.(typeof body.deletionScheduledFor === "string" ? body.deletionScheduledFor : undefined);
+    }
+    throw new ApiError(res.status, body.message || reason || `Request failed with status ${res.status}`, typeof body.code === "string" ? body.code : undefined);
   }
   if (res.status === 204) return undefined as T;
   return res.json();
@@ -240,7 +261,7 @@ export async function apiResetPassword(token: string, password: string): Promise
 
 /** Fetches the current user + roles, translated into frontend-shaped data.
     Returns null if there's no valid session (no token, or refresh failed). */
-export async function apiFetchCurrentUser(): Promise<{ id: string; name: string; email: string; isAdmin: boolean; phone?: string; createdAt: string; phoneVerified: boolean; emailVerified: boolean; roles: RoleName[]; heldRoles: HeldRole[] } | null> {
+export async function apiFetchCurrentUser(): Promise<{ id: string; name: string; email: string; isAdmin: boolean; phone?: string; createdAt: string; phoneVerified: boolean; emailVerified: boolean; deletionScheduledFor?: string; roles: RoleName[]; heldRoles: HeldRole[] } | null> {
   // After a page reload the in-memory access token is gone; the httpOnly
   // refresh cookie is what restores the session. Skip the round trip for
   // visitors who've never signed in on this browser.
@@ -258,6 +279,7 @@ export async function apiFetchCurrentUser(): Promise<{ id: string; name: string;
       createdAt: user.createdAt,
       phoneVerified: Boolean(user.phoneVerifiedAt),
       emailVerified: Boolean(user.emailVerifiedAt),
+      deletionScheduledFor: user.deletionScheduledFor ?? undefined,
       roles: user.roles.map((r) => ROLE_TO_FRONTEND[r.role]),
       heldRoles: toFrontendRoles(user.roles),
     };
@@ -281,6 +303,20 @@ export async function apiSendEmailVerification(): Promise<void> {
     (the backend rejects it). Changing the phone clears its verified status. */
 export async function apiUpdateProfile(patch: { name?: string; phone?: string }): Promise<void> {
   await authedRequest("/auth/me", { method: "PATCH", body: JSON.stringify(patch) });
+}
+
+/** Asks to delete the signed-in account. The password is re-checked by the API.
+    Nothing is removed yet: content is hidden at once, the user is signed out
+    everywhere, and they have `graceDays` to log in and cancel. Rejects with the
+    API's message (403 "That password is incorrect.", 429 when rate limited). */
+export async function apiDeleteAccount(password: string): Promise<{ deletionScheduledFor: string; graceDays: number }> {
+  return authedRequest("/auth/delete-account", { method: "POST", body: JSON.stringify({ password }) });
+}
+
+/** Undoes a pending deletion during the grace period. Does NOT republish the
+    user's listings, services or ads. */
+export async function apiCancelAccountDeletion(): Promise<void> {
+  await authedRequest("/auth/cancel-deletion", { method: "POST" });
 }
 
 export async function apiAddRole(role: RoleName): Promise<void> {

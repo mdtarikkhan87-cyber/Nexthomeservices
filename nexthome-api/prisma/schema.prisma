@@ -152,6 +152,17 @@ model User {
   // like the frontend's AuthUser.isAdmin. No self-serve path sets this; an
   // admin account is provisioned directly (e.g. via Prisma Studio/script).
   isAdmin          Boolean   @default(false)
+
+  // ACCOUNT DELETION (soft delete with a grace period). The owner asks to delete
+  // -> deletionRequestedAt / deletionScheduledFor are set, content is unpublished
+  // and the account can only log in to cancel. When the scheduled date passes, the
+  // purge (lib/account-purge.js) deletes the owner's content and uploads and
+  // ANONYMISES this row in place (anonymizedAt): the row is kept as an empty
+  // "Deleted user" because messages, conversations and payment records reference it.
+  deletionRequestedAt  DateTime?
+  deletionScheduledFor DateTime?
+  anonymizedAt         DateTime?
+
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
@@ -176,6 +187,7 @@ model User {
   savedListings SavedListing[]
   auditLogEntries AuditLogEntry[]
 
+  @@index([deletionScheduledFor])
   @@map("users")
 }
 
@@ -379,6 +391,9 @@ model ServiceListing {
 
   verified     Boolean          @default(false)
   status       ContentItemState @default(pending_review)
+  // Owner-controlled visibility, independent of moderation `status` (same idea as
+  // Listing.isPublished): publicly visible only when status = live AND isPublished.
+  isPublished  Boolean          @default(true)
 
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
@@ -403,6 +418,8 @@ model Advertisement {
   linkUrl      String
   placement    String?          // admin-assigned slot
   status       ContentItemState @default(pending_review)
+  // Owner-controlled visibility, like Listing.isPublished: shown only when live AND published.
+  isPublished  Boolean          @default(true)
 
   startsAt     DateTime?
   endsAt       DateTime?

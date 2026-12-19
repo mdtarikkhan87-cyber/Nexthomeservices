@@ -15,6 +15,7 @@ import {
   apiCreateServiceListing,
   apiFetchMyServiceListings,
   apiFetchServiceCategories,
+  apiSetServicePublished,
   apiUpdateServiceListing,
 } from "@/lib/services-client";
 
@@ -35,6 +36,9 @@ export default function ServiceListingPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Owner-controlled visibility: a hidden service (for instance after the account's
+  // deletion was cancelled) stays hidden until the owner publishes it again.
+  const [publishBusy, setPublishBusy] = useState(false);
 
   // Free text: whatever trade this provider offers. The server tidies it (spaces,
   // capitalisation) so "electrician" and "Electrician" are one category.
@@ -65,6 +69,7 @@ export default function ServiceListingPage() {
       return {
         ...prev,
         ...(e.status && { status: ({ pending_review: "pending-review", live: "live", rejected: "rejected" } as const)[e.status] }),
+        ...(e.isPublished !== undefined && { isPublished: e.isPublished }),
         ...(e.verified !== undefined && { verified: e.verified }),
       };
     });
@@ -101,6 +106,20 @@ export default function ServiceListingPage() {
     };
   }, []);
 
+  const publishAgain = async () => {
+    if (!existing) return;
+    setError(null);
+    setPublishBusy(true);
+    try {
+      const saved = await apiSetServicePublished(existing.id, true);
+      setExisting((prev) => (prev ? { ...prev, isPublished: saved.isPublished } : prev));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't publish your service listing. Please try again.");
+    } finally {
+      setPublishBusy(false);
+    }
+  };
+
   const available = lgasForState(state);
   const coverageInvalid = !!state && !statewide && lgas.length === 0;
 
@@ -136,7 +155,22 @@ export default function ServiceListingPage() {
       <div className="mb-5 flex items-center gap-3">
         <h1 className="text-2xl font-bold tracking-tight text-[var(--color-text-primary)]">My Service Listing</h1>
         {existing && <StatusBadge kind={STATUS_TO_BADGE_KIND[existing.status]} />}
+        {existing && existing.isPublished === false && <StatusBadge kind="unavailable" label="Unpublished" />}
       </div>
+
+      {existing && existing.isPublished === false && (
+        <StatusBanner
+          kind="blocked"
+          className="mb-5"
+          title="Your service listing is hidden"
+          description="It isn't shown in the directory or search, and its link doesn't open for anyone else. Publish it again whenever you're ready; it doesn't need a new review."
+          action={
+            <Button size="dense" loading={publishBusy} onClick={publishAgain}>
+              Publish again
+            </Button>
+          }
+        />
+      )}
 
       {error && (
         <p className="mb-4 text-sm font-medium text-[var(--color-status-rejected)]" role="alert">

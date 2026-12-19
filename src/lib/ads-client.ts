@@ -18,6 +18,7 @@ interface BackendAdvertisement {
   linkUrl: string;
   placement: string | null;
   status: BackendContentItemState;
+  isPublished: boolean;
   startsAt: string | null;
   endsAt: string | null;
   createdAt: string;
@@ -32,6 +33,7 @@ function toFrontendAd(b: BackendAdvertisement): Advertisement {
     linkUrl: b.linkUrl,
     placement: b.placement ?? undefined,
     status: STATUS_TO_FRONTEND[b.status],
+    isPublished: b.isPublished,
   };
 }
 
@@ -79,6 +81,15 @@ export async function apiUpdateAdvertisement(
   const result = await apiAuthedRequest<BackendAdvertisement>(`/ads/${id}`, {
     method: "PATCH",
     body: JSON.stringify(patch),
+  });
+  return toFrontendAd(result);
+}
+
+/** Shows or hides an ad without deleting it. Needs no re-review. */
+export async function apiSetAdPublished(id: string, isPublished: boolean): Promise<Advertisement> {
+  const result = await apiAuthedRequest<BackendAdvertisement>(`/ads/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ isPublished }),
   });
   return toFrontendAd(result);
 }

@@ -6,6 +6,9 @@ export interface ConversationSummary {
   participantAName: string;
   participantBId: string;
   participantBName: string;
+  /** True once that account was deleted: its name reads "Deleted user", the history stays, and no new message can be sent. */
+  participantADeleted: boolean;
+  participantBDeleted: boolean;
   /** Human label for what this conversation is about — a listing title or
       a service category — and where to view it. */
   contextTitle: string;
@@ -23,10 +26,10 @@ export function isConversationUnread(conv: ConversationSummary, myUserId: string
 }
 
 /** The other person in a conversation, from `myUserId`'s side. */
-export function otherParticipant(conv: ConversationSummary, myUserId: string): { id: string; name: string } {
+export function otherParticipant(conv: ConversationSummary, myUserId: string): { id: string; name: string; deleted: boolean } {
   return conv.participantAId === myUserId
-    ? { id: conv.participantBId, name: conv.participantBName }
-    : { id: conv.participantAId, name: conv.participantAName };
+    ? { id: conv.participantBId, name: conv.participantBName, deleted: conv.participantBDeleted }
+    : { id: conv.participantAId, name: conv.participantAName, deleted: conv.participantADeleted };
 }
 
 export interface Message {
@@ -41,6 +44,7 @@ export interface Message {
 interface BackendParticipant {
   id: string;
   name: string;
+  anonymizedAt?: string | null;
 }
 
 interface BackendMessage {
@@ -66,9 +70,14 @@ interface BackendConversation {
 
 function toConversationSummary(b: BackendConversation): ConversationSummary {
   const last = b.messages[0];
+  // A conversation can outlive what it was about: the listing or service may have been
+  // deleted (its owner's account was purged), and then the API sends neither. This used
+  // to throw on `serviceListing!`, taking the whole inbox down with it.
   const context = b.listing
     ? { title: b.listing.title, href: `/listing/${b.listing.id}` }
-    : { title: b.serviceListing!.category, href: `/services/${b.serviceListing!.id}` };
+    : b.serviceListing
+      ? { title: b.serviceListing.category, href: `/services/${b.serviceListing.id}` }
+      : { title: "Listing no longer available", href: "/listings" };
 
   return {
     id: b.id,
@@ -76,6 +85,8 @@ function toConversationSummary(b: BackendConversation): ConversationSummary {
     participantAName: b.participantA.name,
     participantBId: b.participantB.id,
     participantBName: b.participantB.name,
+    participantADeleted: Boolean(b.participantA.anonymizedAt),
+    participantBDeleted: Boolean(b.participantB.anonymizedAt),
     contextTitle: context.title,
     contextHref: context.href,
     lastMessageBody: last?.body,

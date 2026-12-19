@@ -20,8 +20,8 @@ import {
 
 function otherParticipant(conv: ConversationSummary, myUserId: string) {
   return conv.participantAId === myUserId
-    ? { id: conv.participantBId, name: conv.participantBName }
-    : { id: conv.participantAId, name: conv.participantAName };
+    ? { id: conv.participantBId, name: conv.participantBName, deleted: conv.participantBDeleted }
+    : { id: conv.participantAId, name: conv.participantAName, deleted: conv.participantADeleted };
 }
 
 function isUnread(conv: ConversationSummary, myUserId: string) {
@@ -324,19 +324,27 @@ function MessagesPageInner() {
             )}
           </div>
 
-          <p className="mb-1.5 text-xs text-[var(--color-text-secondary)]">
-            Keep communication in the app — it&apos;s the only way we can help with disputes.
-          </p>
-          <Textarea
-            placeholder="Write a reply…"
-            rows={2}
-            maxLength={1000}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-          />
-          <Button size="dense" className="mt-2 self-end" onClick={send} disabled={isSending || !draft.trim()}>
-            {isSending ? "Sending…" : "Send"}
-          </Button>
+          {otherParticipant(active, user.id).deleted ? (
+            <p role="status" className="rounded-[var(--radius-control)] bg-[var(--color-surface-dense)] p-3 text-sm text-[var(--color-text-secondary)]">
+              This person has deleted their account, so you can&apos;t send them a message. The conversation stays here for your records.
+            </p>
+          ) : (
+            <>
+              <p className="mb-1.5 text-xs text-[var(--color-text-secondary)]">
+                Keep communication in the app — it&apos;s the only way we can help with disputes.
+              </p>
+              <Textarea
+                placeholder="Write a reply…"
+                rows={2}
+                maxLength={1000}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+              />
+              <Button size="dense" className="mt-2 self-end" onClick={send} disabled={isSending || !draft.trim()}>
+                {isSending ? "Sending…" : "Send"}
+              </Button>
+            </>
+          )}
         </div>
       )}
     </div>

@@ -5,6 +5,7 @@ const {
   HeadObjectCommand,
   CopyObjectCommand,
   DeleteObjectCommand,
+  ListObjectsV2Command,
 } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const { v4: uuidv4 } = require("uuid");
@@ -178,9 +179,10 @@ function fileNameFromKey(key) {
   return basename.replace(UUID_PREFIX, "") || basename;
 }
 
-// True only if the object genuinely exists in the bucket. Our IAM user has
-// no s3:ListBucket, so S3 returns 403 (not 404) for a key that was never
-// written — both, along with the SDK's own "NotFound" error name, mean
+// True only if the object genuinely exists in the bucket. Without
+// s3:ListBucket, S3 returns 403 (not 404) for a key that was never
+// written (the account purge needs ListBucket, so once that is granted a
+// missing key is a plain 404 instead) — both, along with the SDK's own "NotFound" error name, mean
 // "can't show this" from the caller's point of view. Any other failure
 // (network, throttling, a real permissions problem) degrades to the same
 // "unavailable" result rather than throwing, so a storage hiccup shows the
@@ -269,6 +271,22 @@ async function deleteObject(key) {
   await getClient().send(new DeleteObjectCommand({ Bucket: process.env.AWS_S3_BUCKET, Key: key }));
 }
 
+// Every key under `prefix`, following S3's 1000-per-page pagination. Used by the
+// account purge to find a user's trust documents (documents/<userId>/…).
+// IAM: needs s3:ListBucket on the BUCKET (arn:aws:s3:::name, not name/*).
+async function listObjectKeys(prefix) {
+  const keys = [];
+  let ContinuationToken;
+  do {
+    const page = await getClient().send(
+      new ListObjectsV2Command({ Bucket: process.env.AWS_S3_BUCKET, Prefix: prefix, ContinuationToken }),
+    );
+    for (const item of page.Contents ?? []) if (item.Key) keys.push(item.Key);
+    ContinuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (ContinuationToken);
+  return keys;
+}
+
 module.exports = {
   getPresignedUploadUrl,
   PENDING_AD_PREFIX,
@@ -276,6 +294,7 @@ module.exports = {
   publicUrlForKey,
   copyObject,
   deleteObject,
+  listObjectKeys,
   isConfigured,
   kindFromKey,
   fileNameFromKey,

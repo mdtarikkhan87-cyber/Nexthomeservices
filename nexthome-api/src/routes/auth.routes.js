@@ -23,6 +23,7 @@ const {
   readRefreshCookie,
 } = require("../lib/refresh-tokens");
 const { ACTOR, publishRoleChange, publishAccountChange } = require("../lib/realtime");
+const { GRACE_DAYS, pendingMessage, requestDeletion, cancelDeletion } = require("../lib/account-deletion");
 
 const router = express.Router();
 
@@ -474,5 +475,69 @@ router.post(
     res.json({ message: "Password reset. You can now log in with your new password." });
   },
 );
+
+// -----------------------------------------------------------------------
+// POST /auth/delete-account — ask to delete the signed-in account.
+// Body: { password }
+//
+// A soft delete: nothing is removed now. The account's listings, services and
+// ads are unpublished immediately, every session is signed out, and the account
+// is scheduled for a purge GRACE_DAYS from now (lib/account-deletion.js). The
+// owner can log in during that time to cancel.
+//
+// The password is re-checked here even though the caller is signed in: an access
+// token alone (a borrowed phone, a leaked token) must not be enough to start
+// this. The route has its own brute-force limit (see app.js / lib/rate-limit.js).
+// A wrong password is a 403, NOT a 401: the frontend treats a 401 as "token
+// expired" and would silently refresh and retry it, guessing twice.
+// -----------------------------------------------------------------------
+router.post(
+  "/delete-account",
+  authenticate,
+  [body("password").isString().isLength({ min: 1, max: 200 })],
+  async (req, res) => {
+    if (!checkValidation(req, res)) return;
+
+    const user = await prisma.user.findUnique({ where: { id: req.user.sub } });
+    if (!user || user.anonymizedAt) {
+      return res.status(401).json({ message: "Account no longer exists." });
+    }
+    // Admin accounts are provisioned by hand and hold review/audit history; they
+    // are never removed through this flow.
+    if (user.isAdmin) {
+      return res.status(403).json({ message: "Admin accounts can't be deleted here." });
+    }
+    if (user.deletionRequestedAt) {
+      return res.status(409).json({ message: pendingMessage(user.deletionScheduledFor), deletionScheduledFor: user.deletionScheduledFor });
+    }
+
+    const passwordMatches = await bcrypt.compare(req.body.password, user.passwordHash);
+    if (!passwordMatches) {
+      return res.status(403).json({ code: "INVALID_PASSWORD", message: "That password is incorrect." });
+    }
+
+    const { deletionScheduledFor } = await requestDeletion(user.id);
+    res.json({ deletionScheduledFor, graceDays: GRACE_DAYS });
+  },
+);
+
+// -----------------------------------------------------------------------
+// POST /auth/cancel-deletion — undo a deletion request during the grace period.
+// Allowed for an account that is pending deletion (see
+// middleware/restrict-pending-deletion.js). It restores the account but NOT its
+// content: the listings, services and ads stay unpublished until the owner
+// publishes each one again.
+// -----------------------------------------------------------------------
+router.post("/cancel-deletion", authenticate, async (req, res) => {
+  const outcome = await cancelDeletion(req.user.sub);
+  if (outcome === "not-pending") {
+    return res.status(409).json({ message: "This account isn't scheduled for deletion." });
+  }
+  if (outcome === "grace-over") {
+    return res.status(409).json({ message: "The cancellation period has ended, so this account can no longer be restored." });
+  }
+  const user = await prisma.user.findUnique({ where: { id: req.user.sub }, include: { roles: true } });
+  res.json(toPublicUser(user));
+});
 
 module.exports = router;
