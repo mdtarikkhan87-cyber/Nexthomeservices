@@ -5,10 +5,12 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/Button";
+import { StatusBanner } from "@/components/ui/StatusBanner";
 import { Input, Label, PasswordInput } from "@/components/ui/Input";
 import { IconCheck } from "@/components/ui/icons";
 import { useAuth } from "@/lib/auth-context";
 import { roleLandingHref } from "@/lib/roles";
+import { deletionPendingMessage, parseDeletionDateParam } from "@/lib/account-deletion";
 
 const REASSURANCE_POINTS = ["Every listing reviewed by our team", "Messages saved against the listing", "Emails only about your account"];
 
@@ -21,6 +23,10 @@ function LoginForm() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Set by the Account page right after the owner asks to delete their account (and is
+  // signed out): the login screen tells them when it happens and that logging in cancels it.
+  const deletionDate = parseDeletionDateParam(searchParams.get("deletion"));
+
   const next = searchParams.get("next");
   const destination = next && next.startsWith("/") && !next.startsWith("//") ? next : null;
 
@@ -30,6 +36,11 @@ function LoginForm() {
   // knows whether a saved preference was restored or a choice is still owed.
   useEffect(() => {
     if (!isAuthenticated) return;
+
+    // An account scheduled for deletion can't use any page: stay here, behind the
+    // "cancel the deletion?" screen (PendingDeletionGate), instead of being sent to
+    // a dashboard whose requests would all be refused.
+    if (user?.deletionScheduledFor) return;
 
     // ADMIN, checked first and unconditionally: an admin session has no
     // activeRole (it never will — admin is orthogonal to the role system),
@@ -97,6 +108,8 @@ function LoginForm() {
         <div className="mx-auto w-full max-w-md">
           <h1 className="text-3xl font-bold tracking-tight text-[var(--color-text-primary)]">Log in</h1>
           <p className="mt-1.5 text-[var(--color-text-secondary)]">Welcome back to NextHome.</p>
+
+          {deletionDate && <StatusBanner kind="pending" title={deletionPendingMessage(deletionDate)} className="mt-5" />}
 
           <form onSubmit={handleSubmit} className="mt-7 flex flex-col gap-4">
             <div>

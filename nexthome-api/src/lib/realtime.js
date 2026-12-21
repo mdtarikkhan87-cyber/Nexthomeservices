@@ -118,6 +118,7 @@ const publishServiceChange = (service, actor) =>
     id: service.id,
     category: service.category,
     status: service.status,
+    isPublished: service.isPublished,
     verified: service.verified,
     actor,
   });
@@ -127,6 +128,7 @@ const publishAdChange = (ad, actor) =>
     id: ad.id,
     headline: ad.headline,
     status: ad.status,
+    isPublished: ad.isPublished,
     placement: ad.placement ?? null,
     actor,
   });

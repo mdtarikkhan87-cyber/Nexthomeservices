@@ -1,0 +1,312 @@
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+
+const prisma = require("./prisma");
+const s3 = require("./s3");
+const { classifyStoredValue, ownerPrefixOf } = require("./stored-files");
+
+// ACCOUNT DELETION, step 2 of 2: the purge. For every account whose grace period
+// is over (deletionScheduledFor <= now, not yet anonymised, not an admin) it
+//
+//   1. finds the account's uploaded files and deletes them from S3:
+//        - listing photos, service photos and ad images: by the keys STORED ON THE
+//          ACCOUNT'S OWN ROWS (never by guessing a prefix);
+//        - trust documents: from the stored keys AND a listing of
+//          documents/<userId>/, the one place a prefix sweep is used, to catch
+//          documents that were replaced and are no longer referenced by any row;
+//      If ANY object cannot be deleted the account is SKIPPED with the database
+//      untouched, so the next run retries it. Nothing is ever left orphaned in S3
+//      with its database rows already gone.
+//   2. in ONE transaction, deletes the account's content and anonymises the row.
+//
+// What is deleted, kept, and why:
+//   deleted   saved homes, listings (and via cascade their shared-property details,
+//             rooms and everyone's saved rows for them), services, ads, feedback,
+//             roles (and their stored document keys), OTP/verification/reset/refresh
+//             tokens, and any conversation whose OTHER participant is also gone.
+//   unlinked  complaint tickets: the ticket stays for the team, loses its user link.
+//   KEPT      messages and the conversations around them (the other person's
+//             history stays intact; the sender reads as "Deleted user"), payment
+//             records (financial records, still linked to the anonymised row), and
+//             ratings: both those the user WROTE and those left ABOUT them. A rating
+//             is part of someone else's trust history, so it is not deleted with
+//             the account; it simply shows "Deleted user" as the reviewer.
+//   cleared   see tombstoneData().
+//
+// The user row is anonymised in place, not deleted, because messages, conversations,
+// ratings and payments reference it with ON DELETE RESTRICT.
+
+const UPLOAD_ROOT = path.join(__dirname, "..", "..", "uploads");
+
+function localPath(key) {
+  const resolved = path.normalize(path.join(UPLOAD_ROOT, key));
+  if (resolved !== UPLOAD_ROOT && !resolved.startsWith(UPLOAD_ROOT + path.sep)) throw new Error("Refusing a path outside uploads/.");
+  return resolved;
+}
+
+function listLocalFiles(prefix) {
+  const out = [];
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      if (err.code === "ENOENT") return;
+      throw err;
+    }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else out.push(path.relative(UPLOAD_ROOT, full).split(path.sep).join("/"));
+    }
+  };
+  walk(localPath(prefix));
+  return out;
+}
+
+function unlinkLocal(key) {
+  try {
+    fs.unlinkSync(localPath(key));
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+}
+
+// Where files live. S3 when it is configured; otherwise the local uploads/ folder
+// (development). Tests pass their own.
+const defaultStorage = {
+  label: () => (s3.isConfigured() ? "S3" : "local disk (uploads/)"),
+  listKeys: async (prefix) => (s3.isConfigured() ? s3.listObjectKeys(prefix) : listLocalFiles(prefix)),
+  deleteKey: async (key) => {
+    if (s3.isConfigured()) await s3.deleteObject(key);
+    else unlinkLocal(key);
+  },
+  // A /dev-fake-file/ URL always means a file under uploads/.
+  deleteLocalFile: async (key) => unlinkLocal(key),
+};
+
+// The fields the anonymised row is left with. Email, password hash and phone are
+// destroyed, not just hidden: the real values are overwritten and cannot be
+// recovered. Email and passwordHash are NOT NULL columns (and email is unique), so
+// they hold unique placeholders instead of NULL: the email is derived from the
+// internal id and contains nothing personal; the password hash is random and is
+// not a valid bcrypt hash, so no password can ever match it.
+function tombstoneData(userId, now) {
+  return {
+    name: "Deleted user",
+    email: `deleted-${userId}@deleted.invalid`,
+    phone: null,
+    passwordHash: `!${crypto.randomBytes(32).toString("hex")}`,
+    motherMaidenName: null,
+    emailVerifiedAt: null,
+    phoneVerifiedAt: null,
+    isAdmin: false,
+    deletionScheduledFor: null, // no longer "due": the selector skips it
+    anonymizedAt: now,
+    // deletionRequestedAt is kept: when the owner asked, for the record.
+  };
+}
+
+// Is this S3 key named by a row that belongs to somebody ELSE? A listing's photo
+// URL only has to be an http(s) URL, so one account can point a row at another
+// account's object. Without this check, deleting the first account would delete
+// the second account's image. Substring match (strpos), not LIKE, because keys
+// contain "_" and "%" would otherwise act as wildcards.
+async function referencedByAnotherAccount(db, key, userId) {
+  const rows = await db.$queryRaw`
+    SELECT 1 AS hit WHERE
+      EXISTS (SELECT 1 FROM listings WHERE "landlordId" <> ${userId}
+              AND (strpos(COALESCE("photoUrl", ''), ${key}) > 0
+                   OR EXISTS (SELECT 1 FROM unnest("galleryUrls") AS u WHERE strpos(u, ${key}) > 0)))
+      OR EXISTS (SELECT 1 FROM service_listings WHERE "providerId" <> ${userId} AND strpos(COALESCE("photoUrl", ''), ${key}) > 0)
+      OR EXISTS (SELECT 1 FROM advertisements WHERE "advertiserId" <> ${userId} AND strpos("imageUrl", ${key}) > 0)
+      OR EXISTS (SELECT 1 FROM user_roles WHERE "userId" <> ${userId} AND strpos(COALESCE("documentUrl", ''), ${key}) > 0)`;
+  return rows.length > 0;
+}
+
+// Works out every file belonging to the account. Reads the rows; touches nothing.
+async function planFiles(userId, storage) {
+  const [roles, listings, services, ads] = await Promise.all([
+    prisma.userRole.findMany({ where: { userId }, select: { documentUrl: true } }),
+    prisma.listing.findMany({ where: { landlordId: userId }, select: { photoUrl: true, galleryUrls: true } }),
+    prisma.serviceListing.findMany({ where: { providerId: userId }, select: { photoUrl: true } }),
+    prisma.advertisement.findMany({ where: { advertiserId: userId }, select: { imageUrl: true } }),
+  ]);
+
+  const stored = [
+    ...roles.map((r) => ["document", r.documentUrl]),
+    ...listings.flatMap((l) => [["listing photo", l.photoUrl], ...(l.galleryUrls ?? []).map((u) => ["listing photo", u])]),
+    ...services.map((s) => ["service photo", s.photoUrl]),
+    ...ads.map((a) => ["ad image", a.imageUrl]),
+  ];
+
+  const keys = new Map(); // key -> where it came from
+  const localFiles = new Set();
+  const external = [];
+  for (const [source, value] of stored) {
+    const c = classifyStoredValue(value);
+    if (!c) continue;
+    if (c.kind === "key") keys.set(c.key, source);
+    else if (c.kind === "local") localFiles.add(c.key);
+    else external.push(c.value);
+  }
+
+  // The one prefix sweep: trust documents live under the user's own folder.
+  for (const key of await storage.listKeys(`documents/${userId}/`)) if (!keys.has(key)) keys.set(key, "documents sweep");
+
+  return {
+    keys,
+    localFiles,
+    external,
+    counts: { listings: listings.length, services: services.length, ads: ads.length, roles: roles.length },
+  };
+}
+
+async function purgeAccount(userId, { storage = defaultStorage, now = new Date(), dryRun = true } = {}) {
+  const due = await prisma.user.findFirst({
+    where: { id: userId, anonymizedAt: null, isAdmin: false, deletionRequestedAt: { not: null }, deletionScheduledFor: { lte: now } },
+    select: { id: true },
+  });
+  if (!due) return { userId, status: "not-due" };
+
+  let plan;
+  try {
+    plan = await planFiles(userId, storage);
+  } catch (err) {
+    // Most likely the storage listing was refused (the IAM user needs s3:ListBucket
+    // on the bucket). Nothing has been touched; this account is retried next run.
+    const code = err?.name || err?.message || String(err);
+    return { userId, status: "skipped", reason: `Could not list the account's stored files (${code}); the account was left untouched.` };
+  }
+
+  // Which keys may we delete? Anything under the account's OWN prefix
+  // (<folder>/<userId>/) always. Anything else (an older layout, or a
+  // pre-registration document under documents/pending-<hash>/) only when no
+  // other account's row names it.
+  const toDelete = [];
+  const keptShared = [];
+  for (const [key, source] of plan.keys) {
+    const own = key.startsWith(ownerPrefixOf(key, userId));
+    if (own || !(await referencedByAnotherAccount(prisma, key, userId))) toDelete.push({ key, source });
+    else keptShared.push(key);
+  }
+
+  const report = {
+    userId,
+    counts: plan.counts,
+    filesToDelete: toDelete.map((f) => f.key),
+    filesKeptBecauseShared: keptShared,
+    externalImagesLeftAlone: plan.external.length,
+  };
+  if (dryRun) return { ...report, status: "dry-run" };
+
+  // 1. Files first. Any failure leaves the database untouched, so the account is
+  //    retried whole on the next run.
+  const failures = [];
+  for (const { key } of toDelete) {
+    try {
+      await storage.deleteKey(key);
+    } catch (err) {
+      failures.push({ key, error: err?.name || err?.message || String(err) });
+    }
+  }
+  for (const key of plan.localFiles) {
+    try {
+      await storage.deleteLocalFile(key);
+    } catch (err) {
+      failures.push({ key, error: err?.name || err?.message || String(err) });
+    }
+  }
+  if (failures.length > 0) {
+    return { ...report, status: "skipped", reason: "Some files could not be deleted from storage; the account was left untouched and will be retried.", failures };
+  }
+
+  // 2. Database, all or nothing.
+  const NOT_DUE = Symbol("not-due");
+  try {
+    const result = await prisma.$transaction(
+      async (tx) => {
+        // Lock the row and re-check it is still due: a second purge run, or a
+        // cancellation, must not interleave with this one.
+        const locked = await tx.$queryRaw`
+          SELECT id FROM users
+          WHERE id = ${userId} AND "anonymizedAt" IS NULL AND "isAdmin" = false
+            AND "deletionRequestedAt" IS NOT NULL AND "deletionScheduledFor" <= ${now}
+          FOR UPDATE`;
+        if (locked.length === 0) throw NOT_DUE;
+
+        const deleted = {};
+        deleted.savedListings = (await tx.savedListing.deleteMany({ where: { userId } })).count;
+        // Cascades to the listing's shared details, rooms and EVERY user's saved
+        // rows for it; conversations about it just lose the link (ON DELETE SET NULL).
+        deleted.listings = (await tx.listing.deleteMany({ where: { landlordId: userId } })).count;
+        deleted.services = (await tx.serviceListing.deleteMany({ where: { providerId: userId } })).count;
+        deleted.ads = (await tx.advertisement.deleteMany({ where: { advertiserId: userId } })).count;
+        deleted.feedback = (await tx.feedback.deleteMany({ where: { userId } })).count;
+        deleted.roles = (await tx.userRole.deleteMany({ where: { userId } })).count;
+        deleted.tokens =
+          (await tx.otpCode.deleteMany({ where: { userId } })).count +
+          (await tx.emailVerificationToken.deleteMany({ where: { userId } })).count +
+          (await tx.passwordResetToken.deleteMany({ where: { userId } })).count +
+          (await tx.refreshToken.deleteMany({ where: { userId } })).count;
+        deleted.complaintsUnlinked = (await tx.complaintTicket.updateMany({ where: { userId }, data: { userId: null } })).count;
+
+        // A conversation is only deleted when nobody is left on the other side;
+        // otherwise it stays, with this account shown as "Deleted user".
+        deleted.conversations = (
+          await tx.conversation.deleteMany({
+            where: {
+              OR: [
+                { participantAId: userId, participantB: { anonymizedAt: { not: null } } },
+                { participantBId: userId, participantA: { anonymizedAt: { not: null } } },
+              ],
+            },
+          })
+        ).count;
+
+        await tx.user.update({ where: { id: userId }, data: tombstoneData(userId, now) });
+        return deleted;
+      },
+      { timeout: 60_000, maxWait: 10_000 },
+    );
+    return { ...report, status: "purged", deleted: result };
+  } catch (err) {
+    if (err === NOT_DUE) return { ...report, status: "not-due", reason: "No longer due (already purged, or cancelled)." };
+    return { ...report, status: "skipped", reason: `Database step failed and was rolled back: ${err?.message?.split("\n").pop() || err}` };
+  }
+}
+
+// Runs the purge for every account that is due at `now`. Dry-run unless told
+// otherwise. One failing account never stops the others.
+async function purgeDueAccounts({ now = new Date(), dryRun = true, limit = 50, userId, storage = defaultStorage } = {}) {
+  const due = await prisma.user.findMany({
+    where: {
+      anonymizedAt: null,
+      isAdmin: false,
+      deletionRequestedAt: { not: null },
+      deletionScheduledFor: { lte: now },
+      ...(userId ? { id: userId } : {}),
+    },
+    orderBy: { deletionScheduledFor: "asc" },
+    take: limit,
+    select: { id: true },
+  });
+
+  const results = [];
+  for (const { id } of due) results.push(await purgeAccount(id, { storage, now, dryRun }));
+
+  const count = (s) => results.filter((r) => r.status === s).length;
+  return {
+    now: now.toISOString(),
+    dryRun,
+    storage: storage.label ? storage.label() : "custom",
+    due: due.length,
+    purged: count("purged"),
+    skipped: count("skipped"),
+    wouldPurge: count("dry-run"),
+    results,
+  };
+}
+
+module.exports = { purgeDueAccounts, purgeAccount, tombstoneData, defaultStorage };

@@ -11,6 +11,7 @@ import { AuthGateProvider } from "@/components/shared/AuthGate";
 import { Header } from "@/components/shared/Header";
 import { RoleSessionPrompt } from "@/components/shared/RoleSessionPrompt";
 import { RoleSwitchNoticeProvider } from "@/components/shared/RoleSwitchNotice";
+import { PendingDeletionGate } from "@/components/shared/PendingDeletionGate";
 
 // AUDIT FIX (Phase 4/5): the reduced-motion rule in globals.css only
 // zeroes out CSS transition/animation durations — it has no effect on
@@ -56,6 +57,10 @@ export function Providers({ children }: { children: ReactNode }) {
                       structurally true rather than a thing every page has to
                       remember not to re-trigger. */}
                   <RoleSessionPrompt />
+                  {/* An account scheduled for deletion can do nothing but cancel or
+                      log out; any request the API refuses for that reason lands here
+                      too (see PendingDeletionGate). */}
+                  <PendingDeletionGate />
                 </AuthGateProvider>
               </RoleSwitchNoticeProvider>
             </ListingsProvider>

@@ -93,7 +93,8 @@ router.get("/activity", async (req, res) => {
 // -----------------------------------------------------------------------
 router.get("/users", async (req, res) => {
   const users = await prisma.user.findMany({
-    where: { isAdmin: false },
+    // A purged account is an empty "Deleted user" tombstone (see lib/account-purge.js): nothing to review.
+    where: { isAdmin: false, anonymizedAt: null },
     select: {
       id: true,
       name: true,

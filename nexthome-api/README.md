@@ -90,9 +90,85 @@ prisma/            schema.prisma and migrations
 
 ## Rate limits (per IP)
 
-Global 600 / 15 min · login 10 failures / 15 min · OTP / verification-email sends 5 / hour ·
-OTP code checks 20 / 15 min · register, forgot-password 20 / hour. Behind Railway's proxy
-(`trust proxy` = 1) so the limits key on the real client IP.
+Global 600 / 15 min · login 10 failures / 15 min · delete-account 10 failures / 15 min (keyed
+by account when the request carries a valid token, so rotating IPs doesn't help) · OTP /
+verification-email sends 5 / hour · OTP code checks 20 / 15 min · register, forgot-password
+20 / hour. Behind Railway's proxy (`trust proxy` = 1) so the limits key on the real client IP.
+
+## Account deletion
+
+A soft delete with a **30-day grace period** (`GRACE_DAYS` in `src/lib/account-deletion.js`).
+
+1. **Request** (`POST /auth/delete-account`, password re-checked, admins refused): the account
+   is marked (`deletionRequestedAt`, `deletionScheduledFor`), every listing, service and ad it
+   owns is unpublished (`isPublished = false`, rows kept), and all sessions are revoked.
+2. **While pending**, the account can log in but only see itself, cancel, refresh and log out
+   (`middleware/restrict-pending-deletion.js`); everything else is a 403 with
+   `code: "ACCOUNT_PENDING_DELETION"`. Public pages stop showing its content immediately.
+3. **Cancel** (`POST /auth/cancel-deletion`, only while the grace period is running): the
+   account is restored. Its content is NOT republished; the owner does that item by item.
+4. **Purge** (`scripts/purge-deleted-accounts.js`), for accounts whose date has passed: deletes
+   the account's files from S3, then its content, and anonymises the user row. Details of what
+   is deleted, kept and why are at the top of `src/lib/account-purge.js`. In short: messages,
+   ratings (given and received) and payment records are kept, and the person reads as
+   "Deleted user"; the real email, phone, password hash and maiden name are destroyed.
+
+### Running the purge
+
+```bash
+node scripts/purge-deleted-accounts.js                 # DRY RUN: reports only (the default)
+node scripts/purge-deleted-accounts.js --execute       # really purge (local database only)
+node scripts/purge-deleted-accounts.js --execute --allow-remote-database   # production
+# local testing: --now=<ISO date> simulates grace expiry, --user-id=<id> limits it to one account
+```
+
+`--now` is refused against a non-local database. The script exits 1 if any account was skipped
+(for example a file couldn't be deleted from S3; that account is left untouched and retried on
+the next run), so a scheduler shows the run as failed.
+
+### Scheduling it (Railway cron)
+
+Nothing in the API process runs the purge. Add a **separate Railway service** from this same
+repo and folder (so it shares the image and the same `DATABASE_URL` / `AWS_*` variables), with:
+
+- Start command: `node scripts/purge-deleted-accounts.js --execute --allow-remote-database`
+- Cron schedule: `0 3 * * *` (daily, 03:00 UTC). The grace period is measured in days, so daily is plenty.
+- Restart policy: never. A cron service must exit after each run, and this script does.
+
+Do a **dry run in production first** (same command without `--execute`) and read what it reports.
+
+### Required S3 permissions
+
+The IAM user needs, in addition to what uploads already use:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "s3:DeleteObject",
+  "Resource": [
+    "arn:aws:s3:::YOUR_BUCKET/documents/*",
+    "arn:aws:s3:::YOUR_BUCKET/listings/*",
+    "arn:aws:s3:::YOUR_BUCKET/ads/*",
+    "arn:aws:s3:::YOUR_BUCKET/ads-pending/*"
+  ]
+},
+{
+  "Effect": "Allow",
+  "Action": "s3:ListBucket",
+  "Resource": "arn:aws:s3:::YOUR_BUCKET",
+  "Condition": { "StringLike": { "s3:prefix": ["documents/*"] } }
+}
+```
+
+`s3:ListBucket` is on the BUCKET (no `/*`) and is limited here to the `documents/` prefix, the only
+place the purge lists. Without these the purge skips every account rather than leave files behind.
+Granting `ListBucket` also means a missing object returns 404 instead of 403.
+
+### Deploying this feature (order matters)
+
+The migration adds columns to `users`, `service_listings` and `advertisements`, and the new code
+reads them. Run `prisma migrate deploy` against production **before** deploying (see above);
+the new columns are nullable or default to "published", so the old code keeps working meanwhile.
 
 ## Uploads
 

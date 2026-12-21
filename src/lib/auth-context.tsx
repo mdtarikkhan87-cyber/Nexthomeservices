@@ -2,7 +2,17 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, ReactNode } from "react";
 import { RoleName, TenantBuyerContext } from "./types";
-import { apiRegister, apiLogin, apiLogout, apiFetchCurrentUser, apiAddRole, RegisterInput } from "./backend-client";
+import {
+  apiRegister,
+  apiLogin,
+  apiLogout,
+  apiFetchCurrentUser,
+  apiAddRole,
+  apiDeleteAccount,
+  apiCancelAccountDeletion,
+  setPendingDeletionHandler,
+  RegisterInput,
+} from "./backend-client";
 
 // ===========================================================================
 // REAL BACKEND INTEGRATION (2 Sept 2026)
@@ -52,6 +62,9 @@ export interface AuthUser {
   phoneVerified?: boolean;
   /** The emailed verification link has been clicked. */
   emailVerified?: boolean;
+  /** ISO date. Set only while the account is scheduled for deletion: the account
+      can then do nothing but cancel or log out (PendingDeletionGate). */
+  deletionScheduledFor?: string;
 }
 
 interface AuthState {
@@ -70,6 +83,13 @@ interface AuthContextValue extends AuthState {
   login: (email: string, password: string) => Promise<void>;
   register: (input: RegisterInput) => Promise<void>;
   logout: () => void;
+  /** Asks to delete the account (the API re-checks the password and rejects with a
+      message if it is wrong). Nothing is removed yet: content is hidden, the user is
+      signed out here and everywhere, and has a grace period to log in and cancel.
+      Resolves with the ISO date the deletion is scheduled for. */
+  deleteAccount: (password: string) => Promise<string>;
+  /** Cancels a pending deletion. Content stays unpublished until republished by hand. */
+  cancelAccountDeletion: () => Promise<void>;
   /** Re-fetches the current user's roles/state from the backend without
       touching activeRole or needsRoleChoice — for surfaces (like the
       dashboard) that need to notice something an admin changed
@@ -111,6 +131,7 @@ function toAuthUser(r: NonNullable<Awaited<ReturnType<typeof apiFetchCurrentUser
     createdAt: r.createdAt,
     phoneVerified: r.phoneVerified,
     emailVerified: r.emailVerified,
+    deletionScheduledFor: r.deletionScheduledFor,
   };
 }
 
@@ -164,6 +185,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     activeRole: null,
     needsRoleChoice: false,
   });
+
+  // Any API call refused because the account is scheduled for deletion lands here
+  // (see ACCOUNT_PENDING_DELETION in backend-client.ts) and flips the user into the
+  // pending state, which PendingDeletionGate turns into the "cancel?" screen. This is
+  // what makes EVERY page degrade the same way, whichever request it happened to make.
+  useEffect(() => {
+    setPendingDeletionHandler((scheduledFor) =>
+      setState((prev) =>
+        prev.user
+          ? { ...prev, user: { ...prev.user, deletionScheduledFor: scheduledFor ?? prev.user.deletionScheduledFor ?? new Date().toISOString() } }
+          : prev,
+      ),
+    );
+    return () => setPendingDeletionHandler(null);
+  }, []);
 
   // Runs once on mount, client-side only. If a token is already stored
   // (returning user, page refresh), this silently restores their session by
@@ -243,6 +279,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setState({ isAuthenticated: false, isHydrating: false, user: null, roles: [], activeRole: null, needsRoleChoice: false });
   }, []);
 
+  const deleteAccount = useCallback(async (password: string) => {
+    const { deletionScheduledFor } = await apiDeleteAccount(password);
+    // The server has already signed this user out everywhere; clear this tab the same
+    // way logout does (this also clears the refresh cookie).
+    void apiLogout();
+    setState({ isAuthenticated: false, isHydrating: false, user: null, roles: [], activeRole: null, needsRoleChoice: false });
+    return deletionScheduledFor;
+  }, []);
+
   const setActiveRole = useCallback((role: RoleName) => {
     setState((prev) => {
       if (prev.user && !prev.user.roles.includes(role)) return prev;
@@ -305,6 +350,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return result.heldRoles;
   }, []);
 
+  const cancelAccountDeletion = useCallback(async () => {
+    await apiCancelAccountDeletion();
+    await refreshUser();
+  }, [refreshUser]);
+
   const applyRoleUpdate = useCallback<AuthContextValue["applyRoleUpdate"]>((role, patch) => {
     setState((prev) => {
       if (!prev.roles.some((r) => r.role === role)) return prev;
@@ -331,6 +381,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       login,
       register,
       logout,
+      deleteAccount,
+      cancelAccountDeletion,
       setActiveRole,
       chooseSessionRole,
       clearRolePreference,
@@ -342,7 +394,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       applyUserPatch,
       canUsePropertyFeatures: !(state.roles.length > 0 && state.roles.every((r) => r.role === "service-user")),
     }),
-    [state, login, register, logout, setActiveRole, chooseSessionRole, clearRolePreference, addRole, addRoles, setTenantBuyerContext, refreshUser, applyRoleUpdate, applyUserPatch],
+    [state, login, register, logout, deleteAccount, cancelAccountDeletion, setActiveRole, chooseSessionRole, clearRolePreference, addRole, addRoles, setTenantBuyerContext, refreshUser, applyRoleUpdate, applyUserPatch],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

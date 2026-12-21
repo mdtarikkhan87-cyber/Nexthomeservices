@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 
 // Every answer here describes what the product does today. Where a feature
-// does not exist yet (online payment, account deletion, deleting a listing),
-// the answer says so rather than implying it does.
+// does not exist yet (online payment, deleting a listing), the answer says so
+// rather than implying it does.
 
 const LINK = "font-bold text-[var(--color-brand-primary)] hover:underline";
 
@@ -141,13 +141,22 @@ const SECTIONS: Section[] = [
         q: "Can I delete my account?",
         a: (
           <>
-            There is no self-serve account deletion yet.{" "}
-            <Link href="/feedback" className={LINK}>
-              Send feedback
+            Yes. Open your{" "}
+            <Link href="/account" className={LINK}>
+              Account page
             </Link>{" "}
-            and we will help.
+            and choose Delete account. You confirm with your password, and you&apos;re signed out straight away. Your listings, services and ads are
+            hidden immediately.
           </>
         ),
+      },
+      {
+        q: "Can I change my mind after deleting my account?",
+        a: "Yes, for 30 days. Log in during that time and choose Cancel deletion. Your account comes back, but your listings, services and ads stay hidden until you publish each one again from your dashboard. If you do nothing, the account is permanently deleted after 30 days and can't be recovered.",
+      },
+      {
+        q: "What happens to my data when my account is deleted?",
+        a: "Your profile details, listings, services, ads, saved homes and the photos and documents you uploaded are permanently removed. Messages and reviews you wrote stay where other people can read them, shown as “Deleted user”, and payment records are kept for our accounts. You can register again later with the same email address.",
       },
     ],
   },

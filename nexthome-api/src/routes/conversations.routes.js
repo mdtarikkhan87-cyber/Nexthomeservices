@@ -83,7 +83,8 @@ router.post(
       otherUserId = listing.landlordId;
     } else {
       const service = await prisma.serviceListing.findUnique({ where: { id: serviceListingId } });
-      if (!service) return res.status(404).json({ message: "Service listing not found." });
+      // Same rule as for a property listing: an unpublished service is hidden, so it can't be messaged about.
+      if (!service || !service.isPublished) return res.status(404).json({ message: "Service listing not found." });
       otherUserId = service.providerId;
     }
 
@@ -131,8 +132,9 @@ router.get("/", authenticate, async (req, res) => {
       OR: [{ participantAId: req.user.sub }, { participantBId: req.user.sub }],
     },
     include: {
-      participantA: { select: { id: true, name: true } },
-      participantB: { select: { id: true, name: true } },
+      // anonymizedAt: set once that account was deleted, so the app can say so (the name is already "Deleted user").
+      participantA: { select: { id: true, name: true, anonymizedAt: true } },
+      participantB: { select: { id: true, name: true, anonymizedAt: true } },
       listing: { select: { id: true, title: true, photoUrl: true } },
       serviceListing: { select: { id: true, category: true } },
       messages: {
@@ -182,6 +184,14 @@ router.post(
 
     const conversation = await loadConversationForParticipant(req, res);
     if (!conversation) return;
+
+    // The history of a conversation with a deleted account stays readable (their
+    // messages show as "Deleted user"), but nobody is there to receive a new one.
+    const otherId = conversation.participantAId === req.user.sub ? conversation.participantBId : conversation.participantAId;
+    const other = await prisma.user.findUnique({ where: { id: otherId }, select: { anonymizedAt: true } });
+    if (other?.anonymizedAt) {
+      return res.status(409).json({ message: "This person has deleted their account, so you can't send them a message." });
+    }
 
     const message = await prisma.message.create({
       data: {

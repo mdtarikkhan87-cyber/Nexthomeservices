@@ -1,4 +1,5 @@
-const { rateLimit } = require("express-rate-limit");
+const jwt = require("jsonwebtoken");
+const { rateLimit, ipKeyGenerator } = require("express-rate-limit");
 
 // Blocked requests get the same JSON error shape as the rest of the API so
 // the frontend's request() helper surfaces `message` unchanged.
@@ -31,6 +32,34 @@ const loginLimiter = limiter({
   message: "Too many login attempts. Please try again in 15 minutes.",
 });
 
+// POST /auth/delete-account re-checks the password, so it is a password-guessing
+// oracle for anyone holding a stolen or leaked access token without the real
+// password. Same budget as login: 10 FAILED attempts per 15 minutes.
+//
+// Keyed by the ACCOUNT when the request carries a valid token, not by IP: the
+// whole risk is a thief who has the token, and one who rotates IP addresses would
+// otherwise get a fresh budget each time. A request without a valid token falls
+// back to its IP (it is refused at authentication before any password check
+// anyway).
+const deleteAccountLimiter = limiter({
+  windowMs: 15 * MINUTE,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  message: "Too many attempts. Please try again in 15 minutes.",
+  keyGenerator: (req) => {
+    const header = req.headers.authorization;
+    if (header && header.startsWith("Bearer ")) {
+      try {
+        const { sub } = jwt.verify(header.slice("Bearer ".length), process.env.JWT_ACCESS_SECRET);
+        if (sub) return `user:${sub}`;
+      } catch {
+        /* invalid token: fall through to the IP key */
+      }
+    }
+    return ipKeyGenerator(req.ip);
+  },
+});
+
 // Anything that spends SMS credit or sends email. Keyed by IP, so rotating
 // phone numbers no longer gets an attacker unlimited sends past the
 // per-phone cooldown. Counts every request, success or not.
@@ -54,4 +83,4 @@ const authWriteLimiter = limiter({
   message: "Too many requests. Please try again later.",
 });
 
-module.exports = { globalLimiter, loginLimiter, otpSendLimiter, otpVerifyLimiter, authWriteLimiter };
+module.exports = { globalLimiter, loginLimiter, deleteAccountLimiter, otpSendLimiter, otpVerifyLimiter, authWriteLimiter };

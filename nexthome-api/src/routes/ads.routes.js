@@ -115,6 +115,9 @@ router.get(
 
     const where = {
       status: "live",
+      // Owner-controlled: an advertiser can hide an ad without deleting it (an
+      // account that asked to be deleted has all of its ads hidden this way).
+      isPublished: true,
       ...(placement && { placement }),
       OR: [{ startsAt: null }, { startsAt: { lte: now } }],
       AND: [{ OR: [{ endsAt: null }, { endsAt: { gte: now } }] }],
@@ -159,7 +162,8 @@ router.get("/:id", optionalAuthenticate, [param("id").isString()], async (req, r
 
   const ad = await prisma.advertisement.findUnique({ where: { id: req.params.id } });
   const isOwner = req.user && ad && ad.advertiserId === req.user.sub;
-  if (!ad || (ad.status !== "live" && !isOwner)) {
+  // Unpublished ads are hidden from everyone but their owner, like a pending one.
+  if (!ad || ((ad.status !== "live" || !ad.isPublished) && !isOwner)) {
     return res.status(404).json({ message: "Advertisement not found." });
   }
   res.json(ad);
@@ -178,6 +182,7 @@ router.patch(
     imageUrlRule(body("imageUrl").optional().isString().notEmpty()),
     body("headline").optional().isString().isLength({ min: 3, max: 120 }).withMessage("The headline must be 3 to 120 characters."),
     body("linkUrl").optional().isURL({ protocols: ["http", "https"], require_protocol: true }).withMessage("The link must start with http:// or https://"),
+    body("isPublished").optional().isBoolean({ strict: true }),
   ],
   async (req, res) => {
     if (!checkValidation(req, res)) return;
@@ -190,8 +195,10 @@ router.patch(
       return res.status(403).json({ message: "You don't own this advertisement." });
     }
 
-    const { imageUrl, headline, linkUrl } = req.body;
-    const data = { imageUrl, headline, linkUrl };
+    // `isPublished` is the owner's show/hide toggle: it never triggers review and is
+    // not part of contentChanged below.
+    const { imageUrl, headline, linkUrl, isPublished } = req.body;
+    const data = { imageUrl, headline, linkUrl, isPublished };
     // RE-REVIEW. Approval covered a specific headline, destination link and
     // image. Changing any of them on a LIVE ad (the link above all: approved for
     // one destination, pointed somewhere else afterwards) sends it back into

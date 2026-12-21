@@ -50,7 +50,9 @@ export function RoleSessionPrompt() {
   // and a prompt offering one option would be a dialog with no decision in it.
   // The check reads user.roles — the permanent list — for the same reason the
   // switcher does.
-  const show = needsRoleChoice && !!user && user.roles.length > 1;
+  // Never over the "scheduled for deletion" screen (PendingDeletionGate): that account can't
+  // use any role until it cancels, so the choice waits until it does.
+  const show = needsRoleChoice && !!user && user.roles.length > 1 && !user.deletionScheduledFor;
 
   useBodyScrollLock(show);
 

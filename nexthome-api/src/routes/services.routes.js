@@ -119,6 +119,9 @@ router.get(
 
     const where = {
       status: "live",
+      // The owner can hide a service without deleting it (an account that asked
+      // to be deleted has all of its services hidden this way).
+      isPublished: true,
       ...(state && { state }),
       // Case-insensitive but literal, so ?category=plumber finds "Plumber" and
       // ?category=% finds nothing (see storedSpellingsOf above).
@@ -158,7 +161,7 @@ router.get(
 // -----------------------------------------------------------------------
 router.get("/categories", async (req, res) => {
   const rows = await prisma.serviceListing.findMany({
-    where: { status: "live" },
+    where: { status: "live", isPublished: true },
     select: { category: true },
     distinct: ["category"],
     orderBy: { category: "asc" },
@@ -197,7 +200,8 @@ router.get("/:id", optionalAuthenticate, [param("id").isString()], async (req, r
     include: { provider: { select: { id: true, name: true } } },
   });
   const isOwner = req.user && service && service.providerId === req.user.sub;
-  if (!service || (service.status !== "live" && !isOwner)) {
+  // Unpublished services are hidden from everyone but their owner, like a pending one.
+  if (!service || ((service.status !== "live" || !service.isPublished) && !isOwner)) {
     return res.status(404).json({ message: "Service listing not found." });
   }
   res.json(service);
@@ -225,6 +229,7 @@ router.patch(
     body("state").optional().isString().notEmpty(),
     body("lgas").optional().isArray(),
     body("photoUrl").optional().isString(),
+    body("isPublished").optional().isBoolean({ strict: true }),
   ],
   async (req, res) => {
     if (!checkValidation(req, res)) return;
@@ -239,7 +244,9 @@ router.patch(
 
     // Only a fixed set of fields — never let the request body silently
     // overwrite providerId, status, or verified.
-    const { category, description, state, lgas, photoUrl } = req.body;
+    // `isPublished` ("does the owner want it shown") is an owner toggle like on a
+    // property listing: it never triggers review and is not part of contentChanged.
+    const { category, description, state, lgas, photoUrl, isPublished } = req.body;
 
     // RE-REVIEW. Everything on a service listing is content the public sees and
     // an admin approved (the category even becomes an option in the homepage
@@ -257,7 +264,7 @@ router.patch(
 
     const updated = await prisma.serviceListing.update({
       where: { id: req.params.id },
-      data: { category, description, state, lgas, photoUrl, ...(sendBackToReview && { status: "pending_review", verified: false }) },
+      data: { category, description, state, lgas, photoUrl, isPublished, ...(sendBackToReview && { status: "pending_review", verified: false }) },
     });
 
     publishServiceChange(updated, ACTOR.SELF);
