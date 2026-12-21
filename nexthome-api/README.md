@@ -113,7 +113,9 @@ A soft delete with a **30-day grace period** (`GRACE_DAYS` in `src/lib/account-d
    ratings (given and received) and payment records are kept, and the person reads as
    "Deleted user"; the real email, phone, password hash and maiden name are destroyed. The
    purge also deletes the signup OTP rows for the phone number and renames the account's admin
-   audit-log entries to "Deleted user" (both matched on the current phone and name).
+   audit-log entries to "Deleted user" (both matched on the current phone and name). Trust
+   documents are swept from both `documents/<userId>/` and the signup folder
+   `documents/pending-<sha256 of phone>/`, so replaced, abandoned and rejected uploads go too.
 
 ### Running the purge
 

@@ -7,6 +7,7 @@ const { Prisma } = require("@prisma/client");
 const prisma = require("./prisma");
 const s3 = require("./s3");
 const { USER_AUDIT_ACTIONS, auditUserSubject } = require("./audit-subject");
+const { preRegistrationFolder } = require("./document-key");
 const { classifyStoredValue, ownerPrefixOf } = require("./stored-files");
 
 // ACCOUNT DELETION, step 2 of 2: the purge. For every account whose grace period
@@ -15,9 +16,11 @@ const { classifyStoredValue, ownerPrefixOf } = require("./stored-files");
 //   1. finds the account's uploaded files and deletes them from S3:
 //        - listing photos, service photos and ad images: by the keys STORED ON THE
 //          ACCOUNT'S OWN ROWS (never by guessing a prefix);
-//        - trust documents: from the stored keys AND a listing of
-//          documents/<userId>/, the one place a prefix sweep is used, to catch
-//          documents that were replaced and are no longer referenced by any row;
+//        - trust documents: from the stored keys AND a listing of the account's two
+//          document folders, the only prefix sweeps: documents/<userId>/ (signed-in
+//          uploads) and documents/pending-<sha256 of phone>/ (signup uploads), to
+//          catch documents that were replaced, abandoned or rejected and are no
+//          longer referenced by any row;
 //      If ANY object cannot be deleted the account is SKIPPED with the database
 //      untouched, so the next run retries it. Nothing is ever left orphaned in S3
 //      with its database rows already gone.
@@ -31,7 +34,8 @@ const { classifyStoredValue, ownerPrefixOf } = require("./stored-files");
 //             pre-registration (signup) OTP rows for the account's phone number.
 //   unlinked  complaint tickets: the ticket stays for the team, loses its user link.
 //   renamed   admin audit-log entries naming the account: the entry stays, the name
-//             becomes "Deleted user". See erasePersonalTraces() for its limits.
+//             becomes "Deleted user" and a noted document key is dropped. See
+//             erasePersonalTraces() for its limits.
 //   KEPT      messages and the conversations around them (the other person's
 //             history stays intact; the sender reads as "Deleted user"), payment
 //             records (financial records, still linked to the anonymised row), and
@@ -115,6 +119,10 @@ function tombstoneData(userId, now) {
   };
 }
 
+// The stored phone as it is and trimmed: signup verified the trimmed form. Empty
+// for an account without a phone, so nothing is ever matched on a blank value.
+const phoneForms = (phone) => [...new Set([phone, phone?.trim()].filter(Boolean))];
+
 // Two places hold the person's details outside their own rows, linked by value
 // rather than by user id. With apply: false this only counts (the dry run); with
 // apply: true it changes them. `user` must be read BEFORE the row is anonymised,
@@ -131,7 +139,7 @@ function tombstoneData(userId, now) {
 async function erasePersonalTraces(db, user, { apply }) {
   // Never query with an empty list or a missing phone: an undefined filter value
   // would match every row.
-  const phones = [...new Set([user.phone, user.phone?.trim()].filter(Boolean))];
+  const phones = phoneForms(user.phone);
   let otpRows = 0;
   if (phones.length > 0) {
     const where = { phone: { in: phones } };
@@ -153,7 +161,10 @@ async function erasePersonalTraces(db, user, { apply }) {
     if (apply && namesakes === 0) {
       anonymized += await db.$executeRaw`
         UPDATE audit_log_entries
-        SET "itemTitle" = ${auditUserSubject(DELETED_NAME, role)} || substr("itemTitle", char_length(${subject}) + 1)
+        -- A rejection noted the document's key, which holds the original file name and a
+        -- hash of the phone number. The file is deleted by this purge, so drop the key.
+        SET "itemTitle" = ${auditUserSubject(DELETED_NAME, role)}
+          || CASE WHEN "itemTitle" = ${subject} THEN '' ELSE ' (cleared document)' END
         WHERE ${match}`;
     } else {
       const [{ n }] = await db.$queryRaw`SELECT count(*)::int AS n FROM audit_log_entries WHERE ${match}`;
@@ -187,7 +198,7 @@ async function referencedByAnotherAccount(db, key, userId) {
 }
 
 // Works out every file belonging to the account. Reads the rows; touches nothing.
-async function planFiles(userId, storage) {
+async function planFiles(userId, phone, storage) {
   const [roles, listings, services, ads] = await Promise.all([
     prisma.userRole.findMany({ where: { userId }, select: { documentUrl: true } }),
     prisma.listing.findMany({ where: { landlordId: userId }, select: { photoUrl: true, galleryUrls: true } }),
@@ -213,13 +224,18 @@ async function planFiles(userId, storage) {
     else external.push(c.value);
   }
 
-  // The one prefix sweep: trust documents live under the user's own folder.
-  for (const key of await storage.listKeys(`documents/${userId}/`)) if (!keys.has(key)) keys.set(key, "documents sweep");
+  // The only prefix sweeps: the account's two trust-document folders. A file in them
+  // that another account's row names is still kept (see purgeAccount).
+  const folders = [`documents/${userId}/`, ...phoneForms(phone).map(preRegistrationFolder)];
+  for (const folder of folders) {
+    for (const key of await storage.listKeys(folder)) if (!keys.has(key)) keys.set(key, "documents sweep");
+  }
 
   return {
     keys,
     localFiles,
     external,
+    foldersListed: folders.length,
     counts: { listings: listings.length, services: services.length, ads: ads.length, roles: roles.length },
   };
 }
@@ -233,7 +249,7 @@ async function purgeAccount(userId, { storage = defaultStorage, now = new Date()
 
   let plan;
   try {
-    plan = await planFiles(userId, storage);
+    plan = await planFiles(userId, due.phone, storage);
   } catch (err) {
     // Most likely the storage listing was refused (the IAM user needs s3:ListBucket
     // on the bucket). Nothing has been touched; this account is retried next run.
@@ -256,6 +272,7 @@ async function purgeAccount(userId, { storage = defaultStorage, now = new Date()
   const report = {
     userId,
     counts: plan.counts,
+    documentFoldersListed: plan.foldersListed,
     filesToDelete: toDelete.map((f) => f.key),
     filesKeptBecauseShared: keptShared,
     externalImagesLeftAlone: plan.external.length,
