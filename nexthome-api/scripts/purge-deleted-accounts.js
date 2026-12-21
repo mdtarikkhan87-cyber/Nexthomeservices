@@ -92,6 +92,9 @@ async function main() {
     const files = r.filesToDelete ? `${r.filesToDelete.length} file(s)` : "";
     const extra = r.status === "skipped" ? ` -- ${r.reason}` : "";
     console.log(`  - ${r.userId}: ${r.status}${files ? ` (${files})` : ""}${extra}`);
+    if (r.auditLogEntriesLeftAmbiguous) {
+      console.log(`      ${r.auditLogEntriesLeftAmbiguous} audit entr(ies) left named: another account has the same name and role`);
+    }
     if (r.failures) for (const f of r.failures) console.log(`      could not delete ${f.key}: ${f.error}`);
   }
   if (dryRun) console.log(`Dry run: ${summary.wouldPurge} account(s) would be purged. Re-run with --execute to do it.`);

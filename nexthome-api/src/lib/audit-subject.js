@@ -1,0 +1,25 @@
+// Admin audit-log entries are free text with no user id, so the few that name a
+// person are written in one fixed form: "<name> — <role label>". Admin routes
+// write it here and the account purge matches it here, so they can't drift apart.
+
+const ROLE_LABELS = {
+  landlord: "Landlord",
+  tenant_buyer: "Renter / Buyer",
+  service_provider: "Service Provider",
+  advertiser: "Advertiser",
+  service_user: "Service User",
+};
+
+// The actions whose itemTitle starts with a user's name. Add to this list when an
+// admin route starts logging another action about a person.
+const USER_AUDIT_ACTIONS = [
+  "Verified user role",
+  "Rejected user role",
+  "Viewed user document",
+  "Activated subscription",
+  "Deactivated subscription",
+];
+
+const auditUserSubject = (name, role) => `${name} — ${ROLE_LABELS[role]}`;
+
+module.exports = { USER_AUDIT_ACTIONS, auditUserSubject };

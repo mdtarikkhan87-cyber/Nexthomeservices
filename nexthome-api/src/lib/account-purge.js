@@ -2,8 +2,11 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
+const { Prisma } = require("@prisma/client");
+
 const prisma = require("./prisma");
 const s3 = require("./s3");
+const { USER_AUDIT_ACTIONS, auditUserSubject } = require("./audit-subject");
 const { classifyStoredValue, ownerPrefixOf } = require("./stored-files");
 
 // ACCOUNT DELETION, step 2 of 2: the purge. For every account whose grace period
@@ -25,7 +28,10 @@ const { classifyStoredValue, ownerPrefixOf } = require("./stored-files");
 //             rooms and everyone's saved rows for them), services, ads, feedback,
 //             roles (and their stored document keys), OTP/verification/reset/refresh
 //             tokens, and any conversation whose OTHER participant is also gone.
+//             pre-registration (signup) OTP rows for the account's phone number.
 //   unlinked  complaint tickets: the ticket stays for the team, loses its user link.
+//   renamed   admin audit-log entries naming the account: the entry stays, the name
+//             becomes "Deleted user". See erasePersonalTraces() for its limits.
 //   KEPT      messages and the conversations around them (the other person's
 //             history stays intact; the sender reads as "Deleted user"), payment
 //             records (financial records, still linked to the anonymised row), and
@@ -38,6 +44,7 @@ const { classifyStoredValue, ownerPrefixOf } = require("./stored-files");
 // ratings and payments reference it with ON DELETE RESTRICT.
 
 const UPLOAD_ROOT = path.join(__dirname, "..", "..", "uploads");
+const DELETED_NAME = "Deleted user";
 
 function localPath(key) {
   const resolved = path.normalize(path.join(UPLOAD_ROOT, key));
@@ -94,7 +101,7 @@ const defaultStorage = {
 // not a valid bcrypt hash, so no password can ever match it.
 function tombstoneData(userId, now) {
   return {
-    name: "Deleted user",
+    name: DELETED_NAME,
     email: `deleted-${userId}@deleted.invalid`,
     phone: null,
     passwordHash: `!${crypto.randomBytes(32).toString("hex")}`,
@@ -105,6 +112,60 @@ function tombstoneData(userId, now) {
     deletionScheduledFor: null, // no longer "due": the selector skips it
     anonymizedAt: now,
     // deletionRequestedAt is kept: when the owner asked, for the record.
+  };
+}
+
+// Two places hold the person's details outside their own rows, linked by value
+// rather than by user id. With apply: false this only counts (the dry run); with
+// apply: true it changes them. `user` must be read BEFORE the row is anonymised,
+// and this must run before the roles are deleted.
+//
+//   * pre_registration_otps has the phone number from signup verification.
+//   * audit_log_entries.itemTitle has "<name> — <role>" (lib/audit-subject.js).
+//     Only entries for a role this account holds are touched. If ANOTHER live
+//     account has the same name and role, an entry could be about either person,
+//     so it is left as it is and counted as ambiguous for someone to look at.
+//
+// LIMIT: both are matched on the CURRENT phone and name. Users can change both
+// (PATCH /auth/me), and nothing records the earlier values.
+async function erasePersonalTraces(db, user, { apply }) {
+  // Never query with an empty list or a missing phone: an undefined filter value
+  // would match every row.
+  const phones = [...new Set([user.phone, user.phone?.trim()].filter(Boolean))];
+  let otpRows = 0;
+  if (phones.length > 0) {
+    const where = { phone: { in: phones } };
+    otpRows = apply ? (await db.preRegistrationOtp.deleteMany({ where })).count : await db.preRegistrationOtp.count({ where });
+  }
+
+  let anonymized = 0;
+  let ambiguous = 0;
+  const roles = await db.userRole.findMany({ where: { userId: user.id }, select: { role: true } });
+  for (const { role } of roles) {
+    const subject = auditUserSubject(user.name, role);
+    // starts_with, not LIKE: a name containing "%" or "_" must not act as a wildcard.
+    // The suffix form is written when a rejection clears a document.
+    const match = Prisma.sql`action IN (${Prisma.join(USER_AUDIT_ACTIONS)})
+      AND ("itemTitle" = ${subject} OR starts_with("itemTitle", ${`${subject} (cleared document: `}))`;
+    const namesakes = await db.user.count({
+      where: { id: { not: user.id }, name: user.name, anonymizedAt: null, roles: { some: { role } } },
+    });
+    if (apply && namesakes === 0) {
+      anonymized += await db.$executeRaw`
+        UPDATE audit_log_entries
+        SET "itemTitle" = ${auditUserSubject(DELETED_NAME, role)} || substr("itemTitle", char_length(${subject}) + 1)
+        WHERE ${match}`;
+    } else {
+      const [{ n }] = await db.$queryRaw`SELECT count(*)::int AS n FROM audit_log_entries WHERE ${match}`;
+      if (namesakes > 0) ambiguous += n;
+      else anonymized += n;
+    }
+  }
+
+  return {
+    preRegistrationOtpRowsDeleted: otpRows,
+    auditLogEntriesAnonymized: anonymized,
+    auditLogEntriesLeftAmbiguous: ambiguous,
   };
 }
 
@@ -166,7 +227,7 @@ async function planFiles(userId, storage) {
 async function purgeAccount(userId, { storage = defaultStorage, now = new Date(), dryRun = true } = {}) {
   const due = await prisma.user.findFirst({
     where: { id: userId, anonymizedAt: null, isAdmin: false, deletionRequestedAt: { not: null }, deletionScheduledFor: { lte: now } },
-    select: { id: true },
+    select: { id: true, name: true, phone: true },
   });
   if (!due) return { userId, status: "not-due" };
 
@@ -199,7 +260,8 @@ async function purgeAccount(userId, { storage = defaultStorage, now = new Date()
     filesKeptBecauseShared: keptShared,
     externalImagesLeftAlone: plan.external.length,
   };
-  if (dryRun) return { ...report, status: "dry-run" };
+  // In a dry run the counts say what WOULD be deleted or renamed.
+  if (dryRun) return { ...report, ...(await erasePersonalTraces(prisma, due, { apply: false })), status: "dry-run" };
 
   // 1. Files first. Any failure leaves the database untouched, so the account is
   //    retried whole on the next run.
@@ -224,19 +286,22 @@ async function purgeAccount(userId, { storage = defaultStorage, now = new Date()
 
   // 2. Database, all or nothing.
   const NOT_DUE = Symbol("not-due");
+  let traces;
   try {
     const result = await prisma.$transaction(
       async (tx) => {
         // Lock the row and re-check it is still due: a second purge run, or a
         // cancellation, must not interleave with this one.
         const locked = await tx.$queryRaw`
-          SELECT id FROM users
+          SELECT id, name, phone FROM users
           WHERE id = ${userId} AND "anonymizedAt" IS NULL AND "isAdmin" = false
             AND "deletionRequestedAt" IS NOT NULL AND "deletionScheduledFor" <= ${now}
           FOR UPDATE`;
         if (locked.length === 0) throw NOT_DUE;
 
         const deleted = {};
+        // First: it needs the real name, phone and roles, which go below.
+        traces = await erasePersonalTraces(tx, locked[0], { apply: true });
         deleted.savedListings = (await tx.savedListing.deleteMany({ where: { userId } })).count;
         // Cascades to the listing's shared details, rooms and EVERY user's saved
         // rows for it; conversations about it just lose the link (ON DELETE SET NULL).
@@ -270,7 +335,7 @@ async function purgeAccount(userId, { storage = defaultStorage, now = new Date()
       },
       { timeout: 60_000, maxWait: 10_000 },
     );
-    return { ...report, status: "purged", deleted: result };
+    return { ...report, ...traces, status: "purged", deleted: result };
   } catch (err) {
     if (err === NOT_DUE) return { ...report, status: "not-due", reason: "No longer due (already purged, or cancelled)." };
     return { ...report, status: "skipped", reason: `Database step failed and was rolled back: ${err?.message?.split("\n").pop() || err}` };
