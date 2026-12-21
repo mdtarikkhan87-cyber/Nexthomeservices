@@ -119,10 +119,11 @@ A soft delete with a **30-day grace period** (`GRACE_DAYS` in `src/lib/account-d
 node scripts/purge-deleted-accounts.js                 # DRY RUN: reports only (the default)
 node scripts/purge-deleted-accounts.js --execute       # really purge (local database only)
 node scripts/purge-deleted-accounts.js --execute --allow-remote-database   # production
-# local testing: --now=<ISO date> simulates grace expiry, --user-id=<id> limits it to one account
+# --now=<ISO date> simulates grace expiry (on production: dry run only), --user-id=<id> limits it to one account
 ```
 
-`--now` is refused against a non-local database. The script exits 1 if any account was skipped
+Against a non-local database `--now` works in a dry run only; `--execute` with `--now` is refused.
+The script exits 1 if any account was skipped
 (for example a file couldn't be deleted from S3; that account is left untouched and retried on
 the next run), so a scheduler shows the run as failed.
 
