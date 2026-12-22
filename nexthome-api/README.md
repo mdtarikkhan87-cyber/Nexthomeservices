@@ -232,3 +232,33 @@ production, if no AWS variables are set, uploads fall back to local disk under `
 npx oxlint src          # lint
 npx prisma validate     # schema
 ```
+
+## Payments (Paystack) — first pass, PLACEHOLDER pricing
+
+One placeholder plan proves the plumbing end to end. The real tiers and prices are not decided; they
+go in `src/lib/payment-plans.js` (the only place that sets what a customer is charged) and nothing
+else has to change. The amount is always read from there on the server, never from the request.
+
+Environment (see `.env.example`): `PAYSTACK_SECRET_KEY` (server only, never logged or returned),
+`PAYSTACK_PUBLIC_KEY` (safe for the browser), optional `PAYSTACK_CALLBACK_URL`. Use the `sk_test_` /
+`pk_test_` pair locally. Without the secret key every `/payments` route answers 503 and webhooks are
+refused. In the Paystack dashboard (Settings, API Keys & Webhooks) set the webhook URL to
+`https://<api-host>/webhooks/paystack`.
+
+| Route | What it does |
+|---|---|
+| `POST /payments/initialize` (signed in) | Creates a `pending` payment with our own unique `reference`, calls Paystack's Initialize Transaction, returns `{ reference, authorizationUrl, accessCode, publicKey, amount, currency, plan }`. Send the user to `authorizationUrl` (or open the inline popup with `publicKey` + `accessCode`). |
+| `POST /webhooks/paystack` (Paystack only) | Verifies `x-paystack-signature` (HMAC-SHA512 of the exact raw body with the secret key, constant-time) BEFORE reading anything; bad or missing signature is a 401. `charge.success` confirms the payment; other events are acknowledged and ignored. |
+| `GET /payments/:reference` (owner only) | The payment's status from OUR database. While it is still `pending` it asks Paystack directly (verify) and applies the answer, so the page the customer returns to is right even if the webhook is late. |
+| `GET /payments/subscription` | `none`, `active` or `expired`, with the period dates. |
+
+**Source of truth.** `payments` rows. A payment becomes `confirmed` only from Paystack's own word (a
+verified webhook, or the server's own verify call), and only if the amount and currency equal what we
+asked for; a "success" for different money is marked `failed` (`amount_mismatch`) and logged.
+**Idempotency.** `payments.reference` is unique and is the dedupe key. Confirming is one conditional
+`UPDATE ... WHERE status <> 'confirmed'`, so when Paystack retries (or delivers twice at once) exactly one
+delivery wins and extends the subscription, in the same transaction; every other delivery changes nothing
+and still gets a 200. **Subscription.** One row per user (`subscriptions`); `none` = no row; a confirmed
+payment starts it or extends it by the plan's days (from the current end if still active, from now if
+not). `expired` is read from `currentPeriodEnd`, so no job flips it. Deleting an account deletes its
+subscription and keeps its payment records.

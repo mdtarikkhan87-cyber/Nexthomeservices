@@ -1,0 +1,68 @@
+const crypto = require("crypto");
+
+// The ONLY place that touches Paystack's secret key. It is read from the environment at the
+// moment it is needed, server-side, and is never exported, returned, logged, or put in an error
+// message. Errors from here carry a status and Paystack's own message, nothing else.
+//
+// Docs: https://paystack.com/docs/api/transaction/  and  https://paystack.com/docs/payments/webhooks/
+const API = "https://api.paystack.co";
+const TIMEOUT_MS = 15000;
+
+const secretKey = () => (process.env.PAYSTACK_SECRET_KEY || "").trim();
+const isConfigured = () => secretKey().length > 0;
+// The public key is meant for the browser (opening Paystack's checkout); it cannot take money out.
+const publicKey = () => (process.env.PAYSTACK_PUBLIC_KEY || "").trim() || null;
+
+class PaystackError extends Error {
+  constructor(message, { status } = {}) {
+    super(message);
+    this.name = "PaystackError";
+    this.status = status;
+  }
+}
+
+async function request(method, path, body) {
+  if (!isConfigured()) throw new PaystackError("Payments are not configured.");
+  let res;
+  try {
+    res = await fetch(API + path, {
+      method,
+      headers: { authorization: `Bearer ${secretKey()}`, "content-type": "application/json" },
+      ...(body && { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (err) {
+    // Network failure or timeout. The message names the failure, never the request.
+    throw new PaystackError(`Couldn't reach Paystack (${err?.name === "TimeoutError" ? "timed out" : "network error"}).`);
+  }
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json || json.status !== true) {
+    throw new PaystackError(`Paystack refused the request (${res.status}): ${String(json?.message ?? "no message").slice(0, 200)}`, { status: res.status });
+  }
+  return json.data;
+}
+
+/** Starts a transaction; returns { authorization_url, access_code, reference }. */
+const initializeTransaction = ({ email, amountKobo, currency, reference, callbackUrl, metadata }) =>
+  request("POST", "/transaction/initialize", { email, amount: amountKobo, currency, reference, callback_url: callbackUrl, metadata });
+
+/** Asks Paystack what happened to a transaction. A trusted server-to-server answer. */
+const verifyTransaction = (reference) => request("GET", `/transaction/verify/${encodeURIComponent(reference)}`);
+
+/**
+ * Is this request really from Paystack? Per their docs the x-paystack-signature header is the
+ * HMAC-SHA512 (hex) of the EXACT raw request body, keyed with the secret key. `rawBody` must be
+ * the bytes as received (a Buffer), not a re-serialised object. Returns false for anything
+ * missing, malformed, or different, and when no secret is configured (so a server with no key
+ * can never be talked into trusting a payload). The comparison is constant-time.
+ */
+function verifySignature(rawBody, signatureHeader) {
+  if (!isConfigured() || !Buffer.isBuffer(rawBody) || typeof signatureHeader !== "string") return false;
+  const expected = crypto.createHmac("sha512", secretKey()).update(rawBody).digest();
+  const given = Buffer.from(signatureHeader.trim().toLowerCase(), "hex");
+  // Not valid hex (Buffer.from drops bad characters) or the wrong length: never equal.
+  if (given.length !== expected.length || signatureHeader.trim().length !== expected.length * 2) return false;
+  return crypto.timingSafeEqual(given, expected);
+}
+
+module.exports = { isConfigured, publicKey, initializeTransaction, verifyTransaction, verifySignature, PaystackError };

@@ -33,6 +33,7 @@ const { classifyStoredValue, ownerPrefixOf } = require("./stored-files");
 //             proof of address, OTP/verification/reset/refresh
 //             tokens, and any conversation whose OTHER participant is also gone.
 //             pre-registration (signup) OTP rows for the account's phone number.
+//             a subscription (its payments stay: see KEPT).
 //   unlinked  complaint tickets: the ticket stays for the team, loses its user link.
 //   renamed   admin audit-log entries naming the account: the entry stays, the name
 //             becomes "Deleted user" and a noted document key is dropped. See
@@ -361,6 +362,8 @@ async function purgeAccount(userId, { storage = defaultStorage, now = new Date()
           (await tx.emailVerificationToken.deleteMany({ where: { userId } })).count +
           (await tx.passwordResetToken.deleteMany({ where: { userId } })).count +
           (await tx.refreshToken.deleteMany({ where: { userId } })).count;
+        // The paid-access record goes; the PAYMENTS that bought it are financial records and stay.
+        deleted.subscription = (await tx.subscription.deleteMany({ where: { userId } })).count;
         deleted.complaintsUnlinked = (await tx.complaintTicket.updateMany({ where: { userId }, data: { userId: null } })).count;
 
         // A conversation is only deleted when nobody is left on the other side;

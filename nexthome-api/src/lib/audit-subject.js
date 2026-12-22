@@ -31,7 +31,7 @@ const auditUserSubject = (name, role) => `${name} — ${ROLE_LABELS[role]}`;
 // cannot be rebuilt from the account. A title in no known shape loses everything but "Deleted user".
 const DELETED_NAME = "Deleted user";
 const TITLE_SHAPE = new RegExp(
-  `^.* — (${Object.values(ROLE_LABELS).map((l) => l.replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&")).join("|")})( \\(cleared document: .*\\))?$`,
+  `^.* — (${Object.values(ROLE_LABELS).map((l) => l.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})( \\(cleared document: .*\\))?$`,
   "s",
 );
 function anonymizeAuditTitle(itemTitle) {
