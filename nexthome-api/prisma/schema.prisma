@@ -508,8 +508,14 @@ model Message {
   body           String
   createdAt      DateTime     @default(now())
   readAt         DateTime?
+  // MESSAGE RETENTION (Terms 4.9). Set by scripts/archive-old-messages.js once a message
+  // is more than 60 days old. An archived message is hidden from the two people in the
+  // conversation but stays in the database, and an admin can still read it (see
+  // GET /admin/conversations/:id/messages). Never cleared and never deleted by this.
+  archivedAt     DateTime?
 
   @@index([conversationId])
+  @@index([archivedAt, createdAt])
   @@map("messages")
 }
 

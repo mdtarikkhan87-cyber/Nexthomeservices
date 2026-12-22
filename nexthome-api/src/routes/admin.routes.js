@@ -1,5 +1,5 @@
 const express = require("express");
-const { param, validationResult } = require("express-validator");
+const { param, query, validationResult } = require("express-validator");
 
 const prisma = require("../lib/prisma");
 const { auditUserSubject } = require("../lib/audit-subject");
@@ -693,5 +693,107 @@ router.patch("/complaints/:id/resolve", [param("id").isString()], async (req, re
     res.status(404).json({ message: "Complaint not found." });
   }
 });
+
+// -----------------------------------------------------------------------
+// MESSAGES, for an admin (Terms 4.9). Archived messages are hidden from the two people in a
+// conversation (scripts/archive-old-messages.js) but are still here, for a dispute or a legal
+// request. Private conversations, so every look is recorded: the entry names the conversation
+// or the account by id only, never a person's name, so there is nothing for the account
+// purge to have to scrub from the log later.
+// -----------------------------------------------------------------------
+
+// A participant as an admin sees them.
+const participantView = (u) => ({ id: u.id, name: u.name, deleted: Boolean(u.anonymizedAt) });
+const conversationContext = (c) =>
+  c.listing ? { kind: "listing", id: c.listing.id, title: c.listing.title } : c.serviceListing ? { kind: "service", id: c.serviceListing.id, title: c.serviceListing.category } : null;
+const PARTICIPANTS = {
+  participantA: { select: { id: true, name: true, anonymizedAt: true } },
+  participantB: { select: { id: true, name: true, anonymizedAt: true } },
+  listing: { select: { id: true, title: true } },
+  serviceListing: { select: { id: true, category: true } },
+};
+
+// GET /admin/conversations?userId=<id> — every conversation that account is in, newest activity
+// first, with how many of its messages are archived. The way to find a conversation id.
+router.get("/conversations", [query("userId").isString().notEmpty()], async (req, res) => {
+  if (!checkValidation(req, res)) return;
+  res.set("Cache-Control", "no-store");
+  const userId = req.query.userId;
+  try {
+    const conversations = await prisma.conversation.findMany({
+      where: { OR: [{ participantAId: userId }, { participantBId: userId }] },
+      include: { ...PARTICIPANTS, _count: { select: { messages: true } } },
+      orderBy: { updatedAt: "desc" },
+      take: 200,
+    });
+    const archived = await prisma.message.groupBy({
+      by: ["conversationId"],
+      where: { conversationId: { in: conversations.map((c) => c.id) }, archivedAt: { not: null } },
+      _count: { _all: true },
+    });
+    const archivedBy = new Map(archived.map((a) => [a.conversationId, a._count._all]));
+
+    await logAudit(req, "Listed user conversations", `User ${userId}`);
+    res.json(
+      conversations.map((c) => ({
+        id: c.id,
+        participants: [participantView(c.participantA), participantView(c.participantB)],
+        context: conversationContext(c),
+        messageCount: c._count.messages,
+        archivedCount: archivedBy.get(c.id) ?? 0,
+        updatedAt: c.updatedAt,
+      })),
+    );
+  } catch (err) {
+    console.error(`[admin] Failed to list conversations for user ${userId}:`, err);
+    res.status(500).json({ message: "Couldn't load those conversations." });
+  }
+});
+
+// GET /admin/conversations/:id/messages[?archived=all|only|exclude] — a conversation's messages,
+// archived ones included by default, each with its archivedAt.
+router.get(
+  "/conversations/:id/messages",
+  [param("id").isString(), query("archived").optional().isIn(["all", "only", "exclude"])],
+  async (req, res) => {
+    if (!checkValidation(req, res)) return;
+    res.set("Cache-Control", "no-store");
+    const { id } = req.params;
+    const which = req.query.archived ?? "all";
+    try {
+      const conversation = await prisma.conversation.findUnique({ where: { id }, include: PARTICIPANTS });
+      if (!conversation) return res.status(404).json({ message: "Conversation not found." });
+
+      const messages = await prisma.message.findMany({
+        where: { conversationId: id, ...(which === "only" ? { archivedAt: { not: null } } : which === "exclude" ? { archivedAt: null } : {}) },
+        orderBy: { createdAt: "asc" },
+      });
+
+      // Logged BEFORE the messages go out, and a failure to log aborts the request: no access without a trail.
+      await logAudit(req, "Viewed conversation messages", `Conversation ${id}`);
+
+      const names = new Map([conversation.participantA, conversation.participantB].map((u) => [u.id, u.name]));
+      res.json({
+        conversation: {
+          id: conversation.id,
+          participants: [participantView(conversation.participantA), participantView(conversation.participantB)],
+          context: conversationContext(conversation),
+        },
+        messages: messages.map((m) => ({
+          id: m.id,
+          senderId: m.senderId,
+          senderName: names.get(m.senderId) ?? null,
+          body: m.body,
+          createdAt: m.createdAt,
+          readAt: m.readAt,
+          archivedAt: m.archivedAt,
+        })),
+      });
+    } catch (err) {
+      console.error(`[admin] Failed to load conversation ${id}:`, err);
+      res.status(500).json({ message: "Couldn't load that conversation." });
+    }
+  },
+);
 
 module.exports = router;
