@@ -6,7 +6,8 @@
 //                                                                # really purge a NON-local database (production)
 //
 // Options:
-//   --now=<ISO date>     pretend it is this date (to test grace expiry). LOCAL database only.
+//   --now=<ISO date>     pretend it is this date (to test grace expiry). Never with --execute
+//                        on a non-local database.
 //   --user-id=<id>       only this account
 //   --limit=<n>          at most n accounts this run (default 50)
 //   --json               print the full report as JSON
@@ -17,8 +18,9 @@
 //   * --execute against a database that is not on this machine needs the second,
 //     deliberate switch --allow-remote-database. Production runs it from the
 //     scheduled Railway service (see README: "Account deletion").
-//   * --now is refused against a non-local database: a wrong clock must never be
-//     able to purge accounts early in production.
+//   * --execute with --now is refused against a non-local database: a wrong clock
+//     must never be able to purge accounts early in production. A dry run may
+//     simulate a date anywhere, because it writes nothing.
 //   * Exit code is 1 if any account was skipped or the run failed, so a scheduler
 //     marks the run as failed and someone looks at it.
 //
@@ -65,7 +67,9 @@ async function main() {
 
   let now = new Date();
   if (opts.now) {
-    if (!local) throw new Error("Refusing --now: it can only be used against a database on this machine.");
+    if (!local && opts.execute) {
+      throw new Error("Refusing --now with --execute: a simulated date can only purge a database on this machine.");
+    }
     now = new Date(opts.now);
     if (Number.isNaN(now.getTime())) throw new Error("--now is not a valid date.");
   }
@@ -88,6 +92,9 @@ async function main() {
     const files = r.filesToDelete ? `${r.filesToDelete.length} file(s)` : "";
     const extra = r.status === "skipped" ? ` -- ${r.reason}` : "";
     console.log(`  - ${r.userId}: ${r.status}${files ? ` (${files})` : ""}${extra}`);
+    if (r.auditLogEntriesLeftAmbiguous) {
+      console.log(`      ${r.auditLogEntriesLeftAmbiguous} audit entr(ies) left named: another account has the same name and role`);
+    }
     if (r.failures) for (const f of r.failures) console.log(`      could not delete ${f.key}: ${f.error}`);
   }
   if (dryRun) console.log(`Dry run: ${summary.wouldPurge} account(s) would be purged. Re-run with --execute to do it.`);

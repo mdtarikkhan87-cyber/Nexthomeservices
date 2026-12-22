@@ -21,11 +21,15 @@ function isOwnDocumentKey(key, userId) {
   return wellFormed(key) && typeof userId === "string" && userId.length > 0 && key.startsWith(`documents/${userId}/`);
 }
 
+/** The folder a phone number's pre-registration uploads go to. */
+function preRegistrationFolder(phone) {
+  return `documents/pending-${crypto.createHash("sha256").update(phone).digest("hex")}/`;
+}
+
 /** A document uploaded during registration, bound to the verified phone number. */
 function isPreRegistrationDocumentKey(key, phone) {
   if (!wellFormed(key) || typeof phone !== "string" || !phone) return false;
-  const phoneHash = crypto.createHash("sha256").update(phone).digest("hex");
-  return key.startsWith(`documents/pending-${phoneHash}/`);
+  return key.startsWith(preRegistrationFolder(phone));
 }
 
-module.exports = { isOwnDocumentKey, isPreRegistrationDocumentKey };
+module.exports = { isOwnDocumentKey, isPreRegistrationDocumentKey, preRegistrationFolder };

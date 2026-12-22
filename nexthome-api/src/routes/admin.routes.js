@@ -2,6 +2,7 @@ const express = require("express");
 const { param, validationResult } = require("express-validator");
 
 const prisma = require("../lib/prisma");
+const { auditUserSubject } = require("../lib/audit-subject");
 const { authenticate, requireAdmin } = require("../middleware/auth.middleware");
 const {
   ACTOR,
@@ -41,14 +42,6 @@ function checkValidation(req, res) {
 }
 
 const VALID_ROLES = ["landlord", "tenant_buyer", "service_provider", "advertiser", "service_user"];
-const ROLE_LABELS = {
-  landlord: "Landlord",
-  tenant_buyer: "Renter / Buyer",
-  service_provider: "Service Provider",
-  advertiser: "Advertiser",
-  service_user: "Service User",
-};
-
 // Real, persisted audit trail — this used to be client-side React state only
 // (admin-client.tsx's AdminAuditLogProvider), which reset to empty on every
 // page reload and was never shared between admin sessions. Its own comment
@@ -186,7 +179,7 @@ async function reviewUserRole(req, res, action) {
     // review" banner turns into "verified" (or back to "add documents") live.
     publishRoleChange(userId, updated, ACTOR.ADMIN);
     publishAdminQueueChange("user-role"); // other admins' open queues drop/refresh this row
-    const subject = `${existing.user.name} — ${ROLE_LABELS[role]}`;
+    const subject = auditUserSubject(existing.user.name, role);
     await logAudit(
       req,
       verifying ? "Verified user role" : "Rejected user role",
@@ -256,7 +249,7 @@ router.get(
       // recorded against the admin who did it. Logged BEFORE the link is
       // handed out, and a failure to log aborts the request (the catch below
       // returns a 500): no access without a trail.
-      await logAudit(req, "Viewed user document", `${userRole.user.name} — ${ROLE_LABELS[role]}`);
+      await logAudit(req, "Viewed user document", auditUserSubject(userRole.user.name, role));
 
       const url = await getSignedReadUrl({
         key: userRole.documentUrl,
@@ -312,7 +305,7 @@ async function setUserSubscriptionState(req, res, subscriptionState) {
     await logAudit(
       req,
       subscriptionState === "active" ? "Activated subscription" : "Deactivated subscription",
-      `${updated.user.name} — ${ROLE_LABELS[role]}`,
+      auditUserSubject(updated.user.name, role),
     );
     res.json(updated);
   } catch {

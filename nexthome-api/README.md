@@ -111,7 +111,11 @@ A soft delete with a **30-day grace period** (`GRACE_DAYS` in `src/lib/account-d
    the account's files from S3, then its content, and anonymises the user row. Details of what
    is deleted, kept and why are at the top of `src/lib/account-purge.js`. In short: messages,
    ratings (given and received) and payment records are kept, and the person reads as
-   "Deleted user"; the real email, phone, password hash and maiden name are destroyed.
+   "Deleted user"; the real email, phone, password hash and maiden name are destroyed. The
+   purge also deletes the signup OTP rows for the phone number and renames the account's admin
+   audit-log entries to "Deleted user" (both matched on the current phone and name). Trust
+   documents are swept from both `documents/<userId>/` and the signup folder
+   `documents/pending-<sha256 of phone>/`, so replaced, abandoned and rejected uploads go too.
 
 ### Running the purge
 
@@ -119,10 +123,11 @@ A soft delete with a **30-day grace period** (`GRACE_DAYS` in `src/lib/account-d
 node scripts/purge-deleted-accounts.js                 # DRY RUN: reports only (the default)
 node scripts/purge-deleted-accounts.js --execute       # really purge (local database only)
 node scripts/purge-deleted-accounts.js --execute --allow-remote-database   # production
-# local testing: --now=<ISO date> simulates grace expiry, --user-id=<id> limits it to one account
+# --now=<ISO date> simulates grace expiry (on production: dry run only), --user-id=<id> limits it to one account
 ```
 
-`--now` is refused against a non-local database. The script exits 1 if any account was skipped
+Against a non-local database `--now` works in a dry run only; `--execute` with `--now` is refused.
+The script exits 1 if any account was skipped
 (for example a file couldn't be deleted from S3; that account is left untouched and retried on
 the next run), so a scheduler shows the run as failed.
 
