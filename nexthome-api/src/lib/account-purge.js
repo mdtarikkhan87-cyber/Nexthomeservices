@@ -6,7 +6,7 @@ const { Prisma } = require("@prisma/client");
 
 const prisma = require("./prisma");
 const s3 = require("./s3");
-const { USER_AUDIT_ACTIONS, auditUserSubject } = require("./audit-subject");
+const { USER_AUDIT_ACTIONS, auditUserSubject, anonymizeAuditTitle, DELETED_NAME } = require("./audit-subject");
 const { preRegistrationFolder } = require("./document-key");
 const { classifyStoredValue, ownerPrefixOf } = require("./stored-files");
 
@@ -49,7 +49,6 @@ const { classifyStoredValue, ownerPrefixOf } = require("./stored-files");
 // ratings and payments reference it with ON DELETE RESTRICT.
 
 const UPLOAD_ROOT = path.join(__dirname, "..", "..", "uploads");
-const DELETED_NAME = "Deleted user";
 
 function localPath(key) {
   const resolved = path.normalize(path.join(UPLOAD_ROOT, key));
@@ -126,19 +125,25 @@ function tombstoneData(userId, now) {
 // for an account without a phone, so nothing is ever matched on a blank value.
 const phoneForms = (phone) => [...new Set([phone, phone?.trim()].filter(Boolean))];
 
-// Two places hold the person's details outside their own rows, linked by value
-// rather than by user id. With apply: false this only counts (the dry run); with
-// apply: true it changes them. `user` must be read BEFORE the row is anonymised,
-// and this must run before the roles are deleted.
+// Two places hold the person's details outside their own rows. With apply: false this only
+// counts (the dry run); with apply: true it changes them. `user` must be read BEFORE the row
+// is anonymised, and this must run before the roles are deleted.
 //
-//   * pre_registration_otps has the phone number from signup verification.
-//   * audit_log_entries.itemTitle has "<name> — <role>" (lib/audit-subject.js).
-//     Only entries for a role this account holds are touched. If ANOTHER live
-//     account has the same name and role, an entry could be about either person,
-//     so it is left as it is and counted as ambiguous for someone to look at.
-//
-// LIMIT: both are matched on the CURRENT phone and name. Users can change both
-// (PATCH /auth/me), and nothing records the earlier values.
+//   * pre_registration_otps has the phone number from signup verification, linked by VALUE.
+//     The row for the CURRENT phone is deleted here. The row for an EARLIER phone is deleted
+//     when the phone is changed (PATCH /auth/me, routes/auth.routes.js), so none is left
+//     stranded; rows from before that rule existed, for a number since replaced, cannot be
+//     found (nothing records the old number).
+//   * audit_log_entries holds the name in itemTitle ("<name> — <role>", lib/audit-subject.js).
+//       1. BY ACCOUNT ID: every entry whose userId is this account and whose action names a
+//          person is rewritten to "Deleted user — <role>", whatever name it carried when it
+//          was written. This is exact: renaming or sharing a name makes no difference.
+//       2. BY NAME, only for LEGACY entries (userId null: written before the column existed
+//          and not traceable by the migration). Only entries for a role this account holds
+//          are touched, and if ANOTHER live account has the same name and role an entry
+//          could be about either person, so it is left as it is and counted as ambiguous.
+//          LIMIT: this fallback still only knows the CURRENT name; a legacy entry written
+//          under an earlier name is not found.
 async function erasePersonalTraces(db, user, { apply }) {
   // Never query with an empty list or a missing phone: an undefined filter value
   // would match every row.
@@ -149,20 +154,34 @@ async function erasePersonalTraces(db, user, { apply }) {
     otpRows = apply ? (await db.preRegistrationOtp.deleteMany({ where })).count : await db.preRegistrationOtp.count({ where });
   }
 
-  let anonymized = 0;
+  // 1. By id.
+  let anonymizedById = 0;
+  const known = await db.auditLogEntry.findMany({
+    where: { userId: user.id, action: { in: USER_AUDIT_ACTIONS } },
+    select: { id: true, itemTitle: true },
+  });
+  for (const entry of known) {
+    const next = anonymizeAuditTitle(entry.itemTitle);
+    if (next === entry.itemTitle) continue; // already anonymised (a repeat run)
+    anonymizedById += 1;
+    if (apply) await db.auditLogEntry.update({ where: { id: entry.id }, data: { itemTitle: next } });
+  }
+
+  // 2. Legacy entries, by name.
+  let anonymizedByName = 0;
   let ambiguous = 0;
   const roles = await db.userRole.findMany({ where: { userId: user.id }, select: { role: true } });
   for (const { role } of roles) {
     const subject = auditUserSubject(user.name, role);
     // starts_with, not LIKE: a name containing "%" or "_" must not act as a wildcard.
     // The suffix form is written when a rejection clears a document.
-    const match = Prisma.sql`action IN (${Prisma.join(USER_AUDIT_ACTIONS)})
+    const match = Prisma.sql`"userId" IS NULL AND action IN (${Prisma.join(USER_AUDIT_ACTIONS)})
       AND ("itemTitle" = ${subject} OR starts_with("itemTitle", ${`${subject} (cleared document: `}))`;
     const namesakes = await db.user.count({
       where: { id: { not: user.id }, name: user.name, anonymizedAt: null, roles: { some: { role } } },
     });
     if (apply && namesakes === 0) {
-      anonymized += await db.$executeRaw`
+      anonymizedByName += await db.$executeRaw`
         UPDATE audit_log_entries
         -- A rejection noted the document's key, which holds the original file name and a
         -- hash of the phone number. The file is deleted by this purge, so drop the key.
@@ -172,13 +191,16 @@ async function erasePersonalTraces(db, user, { apply }) {
     } else {
       const [{ n }] = await db.$queryRaw`SELECT count(*)::int AS n FROM audit_log_entries WHERE ${match}`;
       if (namesakes > 0) ambiguous += n;
-      else anonymized += n;
+      else anonymizedByName += n;
     }
   }
 
   return {
     preRegistrationOtpRowsDeleted: otpRows,
-    auditLogEntriesAnonymized: anonymized,
+    // The total, as before; the two lines below say how it splits.
+    auditLogEntriesAnonymized: anonymizedById + anonymizedByName,
+    auditLogEntriesAnonymizedById: anonymizedById,
+    auditLogEntriesAnonymizedByName: anonymizedByName,
     auditLogEntriesLeftAmbiguous: ambiguous,
   };
 }

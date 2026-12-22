@@ -113,8 +113,16 @@ A soft delete with a **30-day grace period** (`GRACE_DAYS` in `src/lib/account-d
    ratings (given and received) and payment records are kept, and the person reads as
    "Deleted user"; the real email, phone, password hash, maiden name, date of birth and company
    name are destroyed, and a company's CAC certificate and proof of address are deleted. The
-   purge also deletes the signup OTP rows for the phone number and renames the account's admin
-   audit-log entries to "Deleted user" (both matched on the current phone and name). Trust
+   purge also deletes the signup OTP rows for the account's phone number and renames the admin
+   audit-log entries about the account to "Deleted user". Audit entries carry a nullable
+   `userId` (the one account an entry is about, set by `logAudit` in `admin.routes.js` on every
+   new entry), and the purge matches by that id first, so an entry written under an earlier
+   name is found too. Only legacy entries with no `userId` (written before the column existed
+   and not traceable by the migration, which links only entries whose own text holds an account
+   id) fall back to matching the current name and role, skipping a name another live account
+   shares ("ambiguous"). The purge report and script output give the three counts separately.
+   When a user changes their phone number (`PATCH /auth/me`), the signup OTP rows for the OLD
+   number are deleted in the same transaction, so none is left that the purge could not find. Trust
    documents are swept from both `documents/<userId>/` and the signup folder
    `documents/pending-<sha256 of phone>/`, so replaced, abandoned and rejected uploads go too.
 

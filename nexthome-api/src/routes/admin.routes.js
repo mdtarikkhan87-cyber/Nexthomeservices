@@ -49,9 +49,16 @@ const VALID_ROLES = ["landlord", "tenant_buyer", "service_provider", "advertiser
 // said an entry couldn't name WHO acted ("no real actor") only because there
 // was nowhere durable to attribute it to; now that this is a real table,
 // every entry properly records the acting admin.
-async function logAudit(req, action, itemTitle) {
+//
+// subjectUserId is the ONE account the entry is about, when there is one: it is what lets the
+// account purge find the entry by id instead of by a name that may have changed since. Pass
+// it for every entry about a person or their content; leave it out only when the entry has no
+// single account (a conversation has two). An id that matches no account is stored as null
+// rather than failing the admin action it describes.
+async function logAudit(req, action, itemTitle, subjectUserId = null) {
+  const subject = subjectUserId ? await prisma.user.findUnique({ where: { id: subjectUserId }, select: { id: true } }) : null;
   await prisma.auditLogEntry.create({
-    data: { actorId: req.user.sub, action, itemTitle },
+    data: { actorId: req.user.sub, action, itemTitle, userId: subject?.id ?? null },
   });
 }
 
@@ -201,6 +208,7 @@ async function reviewUserRole(req, res, action) {
       req,
       verifying ? "Verified user role" : "Rejected user role",
       verifying || !existing.documentUrl ? subject : `${subject} (cleared document: ${existing.documentUrl})`,
+      userId,
     );
     res.json(updated);
   } catch (err) {
@@ -278,7 +286,7 @@ router.get(
         // which case this is, so we check the bucket directly rather than
         // trusting the stored value.
         if (!(await objectExists(key))) return { available: false, reason: "not-found", kind, fileName, submittedAt };
-        await logAudit(req, auditAction, auditUserSubject(applicant.name, role));
+        await logAudit(req, auditAction, auditUserSubject(applicant.name, role), userId);
         const url = await getSignedReadUrl({ key, disposition: kind === "other" ? "attachment" : "inline", fileName });
         return { available: true, url, fileName, kind, submittedAt };
       };
@@ -348,6 +356,7 @@ async function setUserSubscriptionState(req, res, subscriptionState) {
       req,
       subscriptionState === "active" ? "Activated subscription" : "Deactivated subscription",
       auditUserSubject(updated.user.name, role),
+      userId,
     );
     res.json(updated);
   } catch {
@@ -657,7 +666,9 @@ router.patch(
       else publishAdChange(updated, ACTOR.ADMIN);
       publishAdminQueueChange("listing");
       const itemTitle = kind === "property" ? updated.title : kind === "service" ? updated.category : updated.headline;
-      await logAudit(req, action === "approve" ? "Approved listing" : "Rejected listing", itemTitle);
+      // The owner is the account the entry is about (the listing itself is deleted with the account).
+      const ownerId = kind === "property" ? updated.landlordId : kind === "service" ? updated.providerId : updated.advertiserId;
+      await logAudit(req, action === "approve" ? "Approved listing" : "Rejected listing", itemTitle, ownerId);
       res.json(updated);
     } catch {
       res.status(404).json({ message: "Listing not found." });
@@ -687,7 +698,7 @@ router.patch("/complaints/:id/resolve", [param("id").isString()], async (req, re
       data: { status: "resolved" },
     });
     publishAdminQueueChange("complaint");
-    await logAudit(req, "Resolved complaint", updated.subject);
+    await logAudit(req, "Resolved complaint", updated.subject, updated.userId);
     res.json(updated);
   } catch {
     res.status(404).json({ message: "Complaint not found." });
@@ -733,7 +744,7 @@ router.get("/conversations", [query("userId").isString().notEmpty()], async (req
     });
     const archivedBy = new Map(archived.map((a) => [a.conversationId, a._count._all]));
 
-    await logAudit(req, "Listed user conversations", `User ${userId}`);
+    await logAudit(req, "Listed user conversations", `User ${userId}`, userId);
     res.json(
       conversations.map((c) => ({
         id: c.id,
@@ -770,6 +781,7 @@ router.get(
       });
 
       // Logged BEFORE the messages go out, and a failure to log aborts the request: no access without a trail.
+      // No single account: a conversation has two people, so no userId.
       await logAudit(req, "Viewed conversation messages", `Conversation ${id}`);
 
       const names = new Map([conversation.participantA, conversation.participantB].map((u) => [u.id, u.name]));

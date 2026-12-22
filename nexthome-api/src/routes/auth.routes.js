@@ -428,7 +428,18 @@ router.patch(
       data.phoneVerifiedAt = null;
     }
 
-    const user = await prisma.user.update({ where: { id: existing.id }, data, include: { roles: true } });
+    // The old number leaves the account here, so the signup (pre-registration) OTP rows that
+    // tie it to this person go with it, in the same transaction. Nothing records the old
+    // number once it is replaced, so the account purge could never find these later. While
+    // the account held the number nobody else could request a code for it (send-otp refuses
+    // a registered phone), so every row for it is this person's own signup.
+    const user = await prisma.$transaction(async (tx) => {
+      if (phoneChanged) {
+        const oldNumbers = [...new Set([existing.phone, existing.phone?.trim()].filter(Boolean))];
+        if (oldNumbers.length > 0) await tx.preRegistrationOtp.deleteMany({ where: { phone: { in: oldNumbers } } });
+      }
+      return tx.user.update({ where: { id: existing.id }, data, include: { roles: true } });
+    });
 
     // Keep the user's other tabs (and the header's name/email) in step.
     publishAccountChange(user.id, {

@@ -92,6 +92,11 @@ async function main() {
     const files = r.filesToDelete ? `${r.filesToDelete.length} file(s)` : "";
     const extra = r.status === "skipped" ? ` -- ${r.reason}` : "";
     console.log(`  - ${r.userId}: ${r.status}${files ? ` (${files})` : ""}${extra}`);
+    if (r.auditLogEntriesAnonymized !== undefined) {
+      console.log(
+        `      audit entries: ${r.auditLogEntriesAnonymizedById} by account id, ${r.auditLogEntriesAnonymizedByName} by name (legacy, no id), ${r.auditLogEntriesLeftAmbiguous} left ambiguous`,
+      );
+    }
     if (r.auditLogEntriesLeftAmbiguous) {
       console.log(`      ${r.auditLogEntriesLeftAmbiguous} audit entr(ies) left named: another account has the same name and role`);
     }
