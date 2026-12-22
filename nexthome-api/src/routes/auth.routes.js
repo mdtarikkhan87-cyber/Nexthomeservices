@@ -371,6 +371,8 @@ router.get("/me", authenticate, async (req, res) => {
 // flow rather than a silent field edit — a request that includes it is
 // rejected with a clear message instead of being ignored.
 //
+// The name is locked once any role is verified (409): it is what an admin checked against the ID.
+//
 // Changing the phone clears phoneVerifiedAt (the new number is unproven). A
 // code texted to the OLD number can't verify the new one: Twilio Verify keys
 // every verification by phone number, and /trust/phone/verify-otp always checks
@@ -403,7 +405,18 @@ router.patch(
     }
 
     const data = {};
-    if (name !== undefined) data.name = name;
+    if (name !== undefined && name !== existing.name) {
+      // Verification Check: once a role is verified, the name on the account is the name an
+      // admin compared with the ID, so it is locked, the same rule (and the same moment) as the
+      // date of birth (routes/trust.routes.js). Sending the same name is not a change.
+      const verified = await prisma.userRole.count({ where: { userId: existing.id, state: "role_verified" } });
+      if (verified > 0) {
+        return res.status(409).json({
+          message: "Your name has already been checked against your ID, so it can't be changed here. Contact support.",
+        });
+      }
+      data.name = name;
+    }
 
     const phoneChanged = phone !== undefined && phone !== existing.phone;
     if (phoneChanged) {
