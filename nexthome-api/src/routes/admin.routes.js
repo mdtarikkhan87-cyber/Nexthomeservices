@@ -3,6 +3,7 @@ const { param, validationResult } = require("express-validator");
 
 const prisma = require("../lib/prisma");
 const { auditUserSubject } = require("../lib/audit-subject");
+const { COMPANY_DOCUMENTS, formatDateOnly } = require("../lib/identity");
 const { authenticate, requireAdmin } = require("../middleware/auth.middleware");
 const {
   ACTOR,
@@ -91,6 +92,8 @@ router.get("/users", async (req, res) => {
     select: {
       id: true,
       name: true,
+      accountType: true,
+      companyName: true,
       roles: { select: { role: true, state: true, subscriptionState: true, documentUrl: true } },
     },
     orderBy: { createdAt: "asc" },
@@ -143,6 +146,20 @@ async function reviewUserRole(req, res, action) {
     });
     if (!existing) {
       return res.status(404).json({ message: "That user doesn't hold this role." });
+    }
+
+    // A company registration is verified on all three documents, never on the ID alone.
+    if (verifying) {
+      const company = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { accountType: true, documents: { select: { kind: true } } },
+      });
+      if (company?.accountType === "company") {
+        const missing = COMPANY_DOCUMENTS.filter((d) => !company.documents.some((e) => e.kind === d.kind));
+        if (missing.length > 0 && existing.state === PENDING_REVIEW) {
+          return res.status(409).json({ message: `This is a company registration and is missing: ${missing.map((d) => d.label).join(" and ")}. It can't be verified without them.` });
+        }
+      }
     }
 
     const claimed = await prisma.userRole.updateMany({
@@ -216,48 +233,73 @@ router.get(
     try {
       const userRole = await prisma.userRole.findUnique({
         where: { userId_role: { userId, role } },
-        select: { documentUrl: true, documentSubmittedAt: true, user: { select: { name: true } } },
+        select: {
+          documentUrl: true,
+          documentSubmittedAt: true,
+          user: {
+            select: {
+              name: true,
+              accountType: true,
+              dateOfBirth: true,
+              companyName: true,
+              documents: { select: { kind: true, documentUrl: true, submittedAt: true } },
+            },
+          },
+        },
       });
 
       if (!userRole) {
         return res.status(404).json({ message: "That user doesn't hold this role." });
       }
-      if (!userRole.documentUrl) {
-        return res.json({ available: false, reason: "no-document", submittedAt: userRole.documentSubmittedAt });
+      const { user: applicant } = userRole;
+
+      // What the person typed about themselves, for the admin to compare with what is
+      // printed on the document (a by-eye check: nothing reads the ID by machine).
+      // Returned with the document, so it is only ever shown with the thing it is
+      // compared against, and the view is logged below.
+      const applicantDetails = {
+        accountType: applicant.accountType,
+        dateOfBirth: formatDateOnly(applicant.dateOfBirth),
+        companyName: applicant.companyName,
+      };
+
+      // One stored file as the admin may see it. Never the raw key, only a 5-minute signed link.
+      // Opening a file is logged BEFORE the link is handed out, and a failure to log aborts
+      // the request (the catch below returns a 500): no access without a trail.
+      const present = async (key, submittedAt, auditAction) => {
+        if (!key) return { available: false, reason: "no-document", submittedAt };
+        const kind = kindFromKey(key);
+        const fileName = fileNameFromKey(key);
+        // Not configured at all (local dev without AWS credentials) — the key
+        // was never a real S3 upload to begin with.
+        if (!isConfigured()) return { available: false, reason: "placeholder", kind, fileName, submittedAt };
+        // Configured now, but this key may predate that — e.g. a document
+        // submitted while S3 wasn't set up yet. Nothing in the DB records
+        // which case this is, so we check the bucket directly rather than
+        // trusting the stored value.
+        if (!(await objectExists(key))) return { available: false, reason: "not-found", kind, fileName, submittedAt };
+        await logAudit(req, auditAction, auditUserSubject(applicant.name, role));
+        const url = await getSignedReadUrl({ key, disposition: kind === "other" ? "attachment" : "inline", fileName });
+        return { available: true, url, fileName, kind, submittedAt };
+      };
+
+      const main = await present(userRole.documentUrl, userRole.documentSubmittedAt, "Viewed user document");
+
+      // A company registration also has its CAC certificate and proof of address.
+      let companyDocuments;
+      if (applicant.accountType === "company") {
+        companyDocuments = [];
+        for (const doc of COMPANY_DOCUMENTS) {
+          const row = applicant.documents.find((d) => d.kind === doc.kind);
+          companyDocuments.push({
+            type: doc.kind,
+            label: doc.label,
+            ...(await present(row?.documentUrl, row?.submittedAt ?? null, doc.kind === "cac_certificate" ? "Viewed company certificate" : "Viewed proof of address")),
+          });
+        }
       }
 
-      const kind = kindFromKey(userRole.documentUrl);
-      const fileName = fileNameFromKey(userRole.documentUrl);
-      const submittedAt = userRole.documentSubmittedAt;
-
-      // Not configured at all (local dev without AWS credentials) — the key
-      // was never a real S3 upload to begin with.
-      if (!isConfigured()) {
-        return res.json({ available: false, reason: "placeholder", kind, fileName, submittedAt });
-      }
-
-      // Configured now, but this key may predate that — e.g. a document
-      // submitted while S3 wasn't set up yet. Nothing in the DB records
-      // which case this is, so we check the bucket directly rather than
-      // trusting the stored value.
-      const exists = await objectExists(userRole.documentUrl);
-      if (!exists) {
-        return res.json({ available: false, reason: "not-found", kind, fileName, submittedAt });
-      }
-
-      // An ID document is sensitive, so every time one is actually opened is
-      // recorded against the admin who did it. Logged BEFORE the link is
-      // handed out, and a failure to log aborts the request (the catch below
-      // returns a 500): no access without a trail.
-      await logAudit(req, "Viewed user document", auditUserSubject(userRole.user.name, role));
-
-      const url = await getSignedReadUrl({
-        key: userRole.documentUrl,
-        disposition: kind === "other" ? "attachment" : "inline",
-        fileName,
-      });
-
-      res.json({ available: true, url, fileName, kind, submittedAt });
+      res.json({ ...main, applicant: applicantDetails, ...(companyDocuments ? { companyDocuments } : {}) });
     } catch (err) {
       console.error(`[admin] Failed to load document for user ${userId}, role ${role}:`, err);
       res.status(500).json({ message: "Couldn't load that document." });

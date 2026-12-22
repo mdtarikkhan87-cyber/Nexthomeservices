@@ -136,12 +136,17 @@ export interface AdminUserRoleRow {
 export interface AdminUser {
   id: string;
   name: string;
+  /** "company" registrations are reviewed on three documents, not one. */
+  accountType: "individual" | "company";
+  companyName?: string;
   roles: AdminUserRoleRow[];
 }
 
 interface BackendAdminUser {
   id: string;
   name: string;
+  accountType?: "individual" | "company";
+  companyName?: string | null;
   roles: {
     role: BackendRoleName;
     state: BackendRoleState;
@@ -159,6 +164,8 @@ export function useAdminUsers() {
       result.map((u) => ({
         id: u.id,
         name: u.name,
+        accountType: u.accountType ?? "individual",
+        companyName: u.companyName ?? undefined,
         roles: u.roles.map((r) => ({
           role: ROLE_TO_FRONTEND[r.role],
           state: ROLE_STATE_TO_FRONTEND[r.state],
@@ -221,7 +228,7 @@ export function useAdminUsers() {
   };
 }
 
-export interface AdminDocumentReview {
+export interface AdminDocumentFile {
   available: boolean;
   /** A short-lived (5 min) signed URL — only present when available. Never
       cached; re-fetch on every dialog open rather than reusing a stale one. */
@@ -230,6 +237,28 @@ export interface AdminDocumentReview {
   kind?: "image" | "pdf" | "other";
   submittedAt: string | null;
   reason?: "no-document" | "placeholder" | "not-found";
+}
+
+/** What the applicant typed about themselves, for the admin to compare by eye with what is
+    printed on the documents (Terms 5.12.4). Nothing here is read from a document by machine. */
+export interface AdminApplicantDetails {
+  accountType: "individual" | "company";
+  /** "YYYY-MM-DD". Null for companies, and for accounts from before the check. */
+  dateOfBirth: string | null;
+  /** Companies: must match the trading name on the CAC certificate (Terms 2.3.2). */
+  companyName: string | null;
+}
+
+export interface AdminCompanyDocument extends AdminDocumentFile {
+  type: "cac_certificate" | "proof_of_address";
+  label: string;
+}
+
+export interface AdminDocumentReview extends AdminDocumentFile {
+  applicant: AdminApplicantDetails;
+  /** Company registrations only: the CAC certificate and the proof of address. The
+      representative's government ID is the document above. */
+  companyDocuments?: AdminCompanyDocument[];
 }
 
 // Plain on-demand fetch, not a hook — called once when a review dialog

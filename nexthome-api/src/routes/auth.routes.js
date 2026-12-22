@@ -6,6 +6,7 @@ const { body, validationResult } = require("express-validator");
 
 const prisma = require("../lib/prisma");
 const { isPreRegistrationDocumentKey } = require("../lib/document-key");
+const { COMPANY_DOCUMENTS, parseDateOfBirth, formatDateOnly } = require("../lib/identity");
 const { authenticate } = require("../middleware/auth.middleware");
 const { sendEmail, buildWelcomeEmailHtml } = require("../lib/email");
 const {
@@ -36,7 +37,8 @@ const VALID_ROLES = ["landlord", "tenant_buyer", "service_provider", "advertiser
 // client, so there is no reason for it to travel to the browser).
 function toPublicUser(user) {
   const { passwordHash: _passwordHash, motherMaidenName: _motherMaidenName, ...safeUser } = user;
-  return safeUser;
+  // A DATE column, sent as "YYYY-MM-DD" rather than as a timestamp at midnight UTC.
+  return { ...safeUser, dateOfBirth: formatDateOnly(user.dateOfBirth) };
 }
 
 // Small helper: if express-validator found problems with the request body,
@@ -53,6 +55,15 @@ function checkValidation(req, res) {
 // -----------------------------------------------------------------------
 // POST /auth/register
 // Body: { name, email, phone?, password, roles: string[] }
+//
+// Verification Check (Terms 5.12.4) adds:
+//   accountType   "individual" (default) or "company"
+//   individual:   dateOfBirth "YYYY-MM-DD", required, at least 18 (Terms 2.3). The
+//                 admin compares it with the photo ID; nothing reads the ID by machine.
+//   company:      companyName, required. It must match the CAC certificate, which the
+//                 admin checks. "name" is then the representative's own name, and
+//                 documentUrl is the representative's government ID.
+//                 cacCertificateUrl and proofOfAddressUrl are the company's papers.
 // -----------------------------------------------------------------------
 router.post(
   "/register",
@@ -71,11 +82,17 @@ router.post(
     // whether phoneVerifiedAt/documentUrl get set immediately below.
     body("phoneVerificationToken").optional().isString(),
     body("documentUrl").optional().isString(),
+    body("accountType").optional().isIn(["individual", "company"]),
+    body("dateOfBirth").optional({ values: "null" }).isString(),
+    body("companyName").optional({ values: "null" }).isString(),
+    body("cacCertificateUrl").optional({ values: "null" }).isString(),
+    body("proofOfAddressUrl").optional({ values: "null" }).isString(),
   ],
   async (req, res) => {
     if (!checkValidation(req, res)) return;
 
     const { name, email, phone, password, motherMaidenName, roles, phoneVerificationToken, documentUrl } = req.body;
+    const accountType = req.body.accountType || "individual";
 
     // Basic Trust Layer: every role now goes through phone + document
     // review (extended from the original landlord/service-provider-only
@@ -92,7 +109,25 @@ router.post(
       });
     }
 
-        const existingEmail = await prisma.user.findUnique({ where: { email } });
+    // Verification Check: who is registering. An individual gives a date of birth; a
+    // company gives its name (the CAC papers follow, below).
+    let dateOfBirth = null;
+    let companyName = null;
+    if (accountType === "individual") {
+      const dob = parseDateOfBirth(req.body.dateOfBirth);
+      if (!dob.ok) return res.status(400).json({ message: dob.message });
+      dateOfBirth = dob.date;
+      if (req.body.companyName || req.body.cacCertificateUrl || req.body.proofOfAddressUrl) {
+        return res.status(400).json({ message: "Company details are only for a company registration." });
+      }
+    } else {
+      companyName = typeof req.body.companyName === "string" ? req.body.companyName.trim() : "";
+      if (companyName.length < 2 || companyName.length > 150) {
+        return res.status(400).json({ message: "Enter the company name exactly as it appears on the CAC certificate." });
+      }
+    }
+
+    const existingEmail = await prisma.user.findUnique({ where: { email } });
     if (existingEmail) {
       return res.status(409).json({ message: "An account with this email already exists." });
     }
@@ -139,6 +174,25 @@ router.post(
       }
     }
 
+    // A company's two papers follow the same rule as the ID above: they must come from
+    // this phone number's own signup folder, and only a verified phone attaches them.
+    // Three different files, so one upload can't stand in for all three.
+    const companyDocuments = [];
+    if (accountType === "company") {
+      const urls = [documentUrl, ...COMPANY_DOCUMENTS.map((d) => req.body[d.field])].filter(Boolean);
+      if (new Set(urls).size !== urls.length) {
+        return res.status(400).json({ message: "The ID, the CAC certificate and the proof of address must be three different files." });
+      }
+      for (const doc of COMPANY_DOCUMENTS) {
+        const url = req.body[doc.field];
+        if (!url || !phoneVerifiedAt) continue;
+        if (!isPreRegistrationDocumentKey(url, phone)) {
+          return res.status(400).json({ message: `The ${doc.label} wasn't uploaded for this phone number. Please upload it again.` });
+        }
+        companyDocuments.push({ kind: doc.kind, documentUrl: url });
+      }
+    }
+
     const passwordHash = await bcrypt.hash(password, 10);
     const uniqueRoles = Array.from(new Set(roles));
 
@@ -150,6 +204,10 @@ router.post(
         passwordHash,
         motherMaidenName,
         phoneVerifiedAt,
+        accountType,
+        dateOfBirth,
+        companyName,
+        documents: companyDocuments.length > 0 ? { create: companyDocuments } : undefined,
         roles: {
           create: uniqueRoles.map((role) => {
             // VALID_ROLES doubles as "roles needing trust-layer review" —

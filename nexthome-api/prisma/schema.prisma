@@ -128,6 +128,21 @@ enum PaymentStatus {
   failed
 }
 
+/// Who an account is registered as. A company registration (Terms 5.12.4) needs
+/// more evidence than an individual one: see UserDocument.
+enum AccountType {
+  individual
+  company
+}
+
+/// The extra documents a COMPANY registration must supply. The third thing the
+/// Terms ask for, a government ID for the person representing the company, is the
+/// ordinary role document (UserRole.documentUrl) that every registration has.
+enum UserDocumentKind {
+  cac_certificate
+  proof_of_address
+}
+
 enum ComplaintStatus {
   open
   in_review
@@ -145,6 +160,15 @@ model User {
   phone            String?   @unique
   passwordHash     String
   motherMaidenName String?   // Basic Trust Layer — PRD §6.1, account recovery/fraud checks
+  // VERIFICATION CHECK (Terms 5.12.4). The date of birth the person entered, shown to
+  // the admin next to their photo ID so they can compare the two by eye. Nothing reads
+  // it from the document automatically. A date only, no time. Required for an
+  // individual registration; cleared when the account is purged.
+  dateOfBirth      DateTime? @db.Date
+  accountType      AccountType @default(individual)
+  // Company registrations only: must match the trading name on the CAC certificate
+  // (Terms 2.3.2); the admin compares them. Cleared when the account is purged.
+  companyName      String?
   emailVerifiedAt  DateTime?
   phoneVerifiedAt  DateTime?
   // Orthogonal to `roles` (UserRole) — never combined with the
@@ -167,6 +191,7 @@ model User {
   updatedAt        DateTime  @updatedAt
 
   roles         UserRole[]
+  documents     UserDocument[]
   listings      Listing[]         @relation("LandlordListings")
   serviceListings ServiceListing[] @relation("ProviderServices")
   advertisements  Advertisement[] @relation("AdvertiserAds")
@@ -210,6 +235,24 @@ model UserRole {
 
   @@unique([userId, role])
   @@map("user_roles")
+}
+
+/// A company registration's CAC certificate and proof of address (one row per kind;
+/// uploading again replaces the earlier one). Account-level, not per role: the same
+/// company papers cover every role the account holds. The representative's own
+/// government ID is UserRole.documentUrl, as for any registration. The key is
+/// documents/<userId>/... (or documents/pending-<hash>/... from signup); the admin
+/// never receives it, only a short-lived signed link.
+model UserDocument {
+  id          String           @id @default(cuid())
+  userId      String
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind        UserDocumentKind
+  documentUrl String
+  submittedAt DateTime         @default(now())
+
+  @@unique([userId, kind])
+  @@map("user_documents")
 }
 
 /// A one-time code sent by SMS, used to verify a phone number belongs to

@@ -111,7 +111,8 @@ A soft delete with a **30-day grace period** (`GRACE_DAYS` in `src/lib/account-d
    the account's files from S3, then its content, and anonymises the user row. Details of what
    is deleted, kept and why are at the top of `src/lib/account-purge.js`. In short: messages,
    ratings (given and received) and payment records are kept, and the person reads as
-   "Deleted user"; the real email, phone, password hash and maiden name are destroyed. The
+   "Deleted user"; the real email, phone, password hash, maiden name, date of birth and company
+   name are destroyed, and a company's CAC certificate and proof of address are deleted. The
    purge also deletes the signup OTP rows for the phone number and renames the account's admin
    audit-log entries to "Deleted user" (both matched on the current phone and name). Trust
    documents are swept from both `documents/<userId>/` and the signup folder

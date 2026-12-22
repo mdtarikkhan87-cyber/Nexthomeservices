@@ -65,6 +65,12 @@ export interface AuthUser {
   /** ISO date. Set only while the account is scheduled for deletion: the account
       can then do nothing but cancel or log out (PendingDeletionGate). */
   deletionScheduledFor?: string;
+  /** Verification Check (Terms 5.12.4). "YYYY-MM-DD"; absent for accounts from before the
+      check and for companies. */
+  dateOfBirth?: string;
+  /** "company" registrations also supply a CAC certificate and proof of address. */
+  accountType?: "individual" | "company";
+  companyName?: string;
 }
 
 interface AuthState {
@@ -132,6 +138,9 @@ function toAuthUser(r: NonNullable<Awaited<ReturnType<typeof apiFetchCurrentUser
     phoneVerified: r.phoneVerified,
     emailVerified: r.emailVerified,
     deletionScheduledFor: r.deletionScheduledFor,
+    dateOfBirth: r.dateOfBirth,
+    accountType: r.accountType,
+    companyName: r.companyName,
   };
 }
 

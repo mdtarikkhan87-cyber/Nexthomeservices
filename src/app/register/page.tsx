@@ -14,6 +14,7 @@ import { IconCheck } from "@/components/ui/icons";
 import { consumeAuthReturnTo } from "@/components/shared/AuthGate";
 import { TrustLayerVerification } from "@/components/shared/TrustLayerVerification";
 import { useAuth } from "@/lib/auth-context";
+import { dateOfBirthError, latestAdultBirthDate } from "@/lib/date-of-birth";
 import { passwordMeetsRules } from "@/lib/password-rules";
 import { ROLE_BLURBS, ROLE_LABELS, roleLandingHref } from "@/lib/roles";
 import { RoleName } from "@/lib/types";
@@ -29,6 +30,7 @@ const SECONDARY_ROLES: RoleName[] = ["service-provider", "advertiser"];
 const NEEDS_TRUST_LAYER: RoleName[] = ["landlord", "tenant-buyer", "service-provider", "advertiser", "service-user"];
 
 type Step = "role" | "basic-info" | "trust-layer" | "pending";
+type AccountType = "individual" | "company";
 
 const STEP_ORDER: { key: Step; label: string }[] = [
   { key: "role", label: "Choose your roles" },
@@ -144,6 +146,12 @@ function RegisterFlow() {
   const [phoneTouched, setPhoneTouched] = useState(false);
   const [password, setPassword] = useState("");
   const [motherMaidenName, setMotherMaidenName] = useState("");
+  // Verification Check (Terms 5.12.4): an individual gives a date of birth, which our team
+  // compares with their photo ID; a company gives its name, which must match its CAC certificate.
+  const [accountType, setAccountType] = useState<AccountType>("individual");
+  const [dateOfBirth, setDateOfBirth] = useState("");
+  const [dateOfBirthTouched, setDateOfBirthTouched] = useState(false);
+  const [companyName, setCompanyName] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -188,6 +196,18 @@ function RegisterFlow() {
       setError("That doesn't look like a valid number for the selected country.");
       return;
     }
+    if (needsTrustLayer && accountType === "individual") {
+      const problem = dateOfBirthError(dateOfBirth);
+      if (problem) {
+        setDateOfBirthTouched(true);
+        setError(problem);
+        return;
+      }
+    }
+    if (needsTrustLayer && accountType === "company" && companyName.trim().length < 2) {
+      setError("Enter the company name exactly as it appears on the CAC certificate.");
+      return;
+    }
     if (!passwordMeetsRules(password)) {
       setError("Your password doesn't meet the requirements listed under the password field.");
       return;
@@ -223,7 +243,12 @@ function RegisterFlow() {
   // POST /auth/register requires. Awaited by submitDocument itself (see
   // TrustLayerVerification), so a failure here surfaces through that
   // component's own documentError UI rather than needing a second one.
-  const completeTrustLayer = async (result: { phoneVerificationToken: string; documentUrl: string }) => {
+  const completeTrustLayer = async (result: {
+    phoneVerificationToken: string;
+    documentUrl: string;
+    cacCertificateUrl?: string;
+    proofOfAddressUrl?: string;
+  }) => {
     await register({
       name,
       email,
@@ -233,6 +258,14 @@ function RegisterFlow() {
       roles: selected,
       phoneVerificationToken: result.phoneVerificationToken,
       documentUrl: result.documentUrl,
+      accountType,
+      ...(accountType === "individual"
+        ? { dateOfBirth }
+        : {
+            companyName: companyName.trim(),
+            cacCertificateUrl: result.cacCertificateUrl,
+            proofOfAddressUrl: result.proofOfAddressUrl,
+          }),
     });
     setStep("pending");
   };
@@ -364,16 +397,83 @@ function RegisterFlow() {
               if you add another role later.
             </p>
             <div className="mt-6 flex flex-col gap-4">
+              {needsTrustLayer && (
+                <div role="radiogroup" aria-labelledby="reg-account-type-label">
+                  <p id="reg-account-type-label" className="mb-1.5 text-sm font-bold text-[var(--color-text-primary)]">
+                    Account type
+                  </p>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {(
+                      [
+                        { value: "individual", label: "An individual", blurb: "On your own behalf." },
+                        { value: "company", label: "A company or business", blurb: "For a registered company." },
+                      ] as const
+                    ).map((o) => {
+                      const on = accountType === o.value;
+                      return (
+                        <button
+                          key={o.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          onClick={() => setAccountType(o.value)}
+                          className={cn(
+                            "rounded-[var(--radius-card)] border p-3.5 text-left transition-[border-color,background-color,box-shadow] duration-[var(--motion-duration-short)]",
+                            on
+                              ? "border-[var(--color-brand-primary)] bg-[color-mix(in_srgb,var(--color-brand-primary)_8%,transparent)] shadow-[var(--elevation-xs)]"
+                              : "border-[var(--color-border-hairline)] hover:border-[var(--color-brand-accent)]"
+                          )}
+                        >
+                          <span className="block text-sm font-bold text-[var(--color-text-primary)]">{o.label}</span>
+                          <span className="u-ui mt-0.5 block text-[13px] text-[var(--color-text-secondary)]">{o.blurb}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              {needsTrustLayer && accountType === "company" && (
+                <div>
+                  <Label htmlFor="reg-company">Company name</Label>
+                  <Input
+                    id="reg-company"
+                    type="text"
+                    placeholder="Eze Homes Ltd"
+                    value={companyName}
+                    onChange={(e) => setCompanyName(e.target.value)}
+                    hint="Exactly as it appears on your CAC registration certificate."
+                  />
+                </div>
+              )}
               <div>
-                <Label htmlFor="reg-name">Full name</Label>
+                <Label htmlFor="reg-name">
+                  {needsTrustLayer && accountType === "company" ? "Your full name (company representative)" : "Full name"}
+                </Label>
                 <Input
                   id="reg-name"
                   type="text"
                   placeholder="Jane Doe"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
+                  hint={needsTrustLayer ? "As shown on your government-issued photo ID." : undefined}
                 />
               </div>
+              {needsTrustLayer && accountType === "individual" && (
+                <div>
+                  <Label htmlFor="reg-dob">Date of birth</Label>
+                  <Input
+                    id="reg-dob"
+                    type="date"
+                    autoComplete="bday"
+                    max={latestAdultBirthDate()}
+                    value={dateOfBirth}
+                    onChange={(e) => setDateOfBirth(e.target.value)}
+                    onBlur={() => setDateOfBirthTouched(true)}
+                    error={dateOfBirthTouched && dateOfBirth ? dateOfBirthError(dateOfBirth) ?? undefined : undefined}
+                    hint="As shown on your government-issued photo ID. You must be 18 or over."
+                  />
+                </div>
+              )}
               <div onBlur={() => setPhoneTouched(true)}>
                 <PhoneNumberField
                   id="phone"
@@ -458,6 +558,7 @@ function RegisterFlow() {
             reviewRoles={reviewRoles}
             instantRoles={instantRoles}
             mode="pre-registration"
+            accountType={accountType}
             phone={phone}
             onComplete={(result) => {
               // Always populated in "pre-registration" mode — the

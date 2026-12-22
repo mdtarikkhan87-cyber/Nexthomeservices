@@ -29,7 +29,8 @@ const { classifyStoredValue, ownerPrefixOf } = require("./stored-files");
 // What is deleted, kept, and why:
 //   deleted   saved homes, listings (and via cascade their shared-property details,
 //             rooms and everyone's saved rows for them), services, ads, feedback,
-//             roles (and their stored document keys), OTP/verification/reset/refresh
+//             roles (and their stored document keys), a company's CAC certificate and
+//             proof of address, OTP/verification/reset/refresh
 //             tokens, and any conversation whose OTHER participant is also gone.
 //             pre-registration (signup) OTP rows for the account's phone number.
 //   unlinked  complaint tickets: the ticket stays for the team, loses its user link.
@@ -110,6 +111,8 @@ function tombstoneData(userId, now) {
     phone: null,
     passwordHash: `!${crypto.randomBytes(32).toString("hex")}`,
     motherMaidenName: null,
+    dateOfBirth: null,
+    companyName: null,
     emailVerifiedAt: null,
     phoneVerifiedAt: null,
     isAdmin: false,
@@ -193,14 +196,16 @@ async function referencedByAnotherAccount(db, key, userId) {
                    OR EXISTS (SELECT 1 FROM unnest("galleryUrls") AS u WHERE strpos(u, ${key}) > 0)))
       OR EXISTS (SELECT 1 FROM service_listings WHERE "providerId" <> ${userId} AND strpos(COALESCE("photoUrl", ''), ${key}) > 0)
       OR EXISTS (SELECT 1 FROM advertisements WHERE "advertiserId" <> ${userId} AND strpos("imageUrl", ${key}) > 0)
-      OR EXISTS (SELECT 1 FROM user_roles WHERE "userId" <> ${userId} AND strpos(COALESCE("documentUrl", ''), ${key}) > 0)`;
+      OR EXISTS (SELECT 1 FROM user_roles WHERE "userId" <> ${userId} AND strpos(COALESCE("documentUrl", ''), ${key}) > 0)
+      OR EXISTS (SELECT 1 FROM user_documents WHERE "userId" <> ${userId} AND strpos("documentUrl", ${key}) > 0)`;
   return rows.length > 0;
 }
 
 // Works out every file belonging to the account. Reads the rows; touches nothing.
 async function planFiles(userId, phone, storage) {
-  const [roles, listings, services, ads] = await Promise.all([
+  const [roles, companyDocuments, listings, services, ads] = await Promise.all([
     prisma.userRole.findMany({ where: { userId }, select: { documentUrl: true } }),
+    prisma.userDocument.findMany({ where: { userId }, select: { documentUrl: true } }),
     prisma.listing.findMany({ where: { landlordId: userId }, select: { photoUrl: true, galleryUrls: true } }),
     prisma.serviceListing.findMany({ where: { providerId: userId }, select: { photoUrl: true } }),
     prisma.advertisement.findMany({ where: { advertiserId: userId }, select: { imageUrl: true } }),
@@ -208,6 +213,7 @@ async function planFiles(userId, phone, storage) {
 
   const stored = [
     ...roles.map((r) => ["document", r.documentUrl]),
+    ...companyDocuments.map((d) => ["document", d.documentUrl]),
     ...listings.flatMap((l) => [["listing photo", l.photoUrl], ...(l.galleryUrls ?? []).map((u) => ["listing photo", u])]),
     ...services.map((s) => ["service photo", s.photoUrl]),
     ...ads.map((a) => ["ad image", a.imageUrl]),
@@ -236,7 +242,7 @@ async function planFiles(userId, phone, storage) {
     localFiles,
     external,
     foldersListed: folders.length,
-    counts: { listings: listings.length, services: services.length, ads: ads.length, roles: roles.length },
+    counts: { listings: listings.length, services: services.length, ads: ads.length, roles: roles.length, companyDocuments: companyDocuments.length },
   };
 }
 
@@ -327,6 +333,7 @@ async function purgeAccount(userId, { storage = defaultStorage, now = new Date()
         deleted.ads = (await tx.advertisement.deleteMany({ where: { advertiserId: userId } })).count;
         deleted.feedback = (await tx.feedback.deleteMany({ where: { userId } })).count;
         deleted.roles = (await tx.userRole.deleteMany({ where: { userId } })).count;
+        deleted.companyDocuments = (await tx.userDocument.deleteMany({ where: { userId } })).count;
         deleted.tokens =
           (await tx.otpCode.deleteMany({ where: { userId } })).count +
           (await tx.emailVerificationToken.deleteMany({ where: { userId } })).count +
