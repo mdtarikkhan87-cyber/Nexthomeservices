@@ -138,6 +138,9 @@ router.get("/", authenticate, async (req, res) => {
       listing: { select: { id: true, title: true, photoUrl: true } },
       serviceListing: { select: { id: true, category: true } },
       messages: {
+        // Archived messages (older than 60 days, Terms 4.9) are not shown to the two people
+        // in the conversation: the preview is the latest message that is still visible.
+        where: { archivedAt: null },
         orderBy: { createdAt: "desc" },
         take: 1, // just the most recent message, for an inbox preview
       },
@@ -149,8 +152,8 @@ router.get("/", authenticate, async (req, res) => {
 });
 
 // -----------------------------------------------------------------------
-// GET /conversations/:id/messages — full message history for one
-// conversation. Only accessible to its two participants.
+// GET /conversations/:id/messages — the visible message history for one
+// conversation (not the archived ones). Only accessible to its two participants.
 // -----------------------------------------------------------------------
 router.get(
   "/:id/messages",
@@ -162,8 +165,10 @@ router.get(
     const conversation = await loadConversationForParticipant(req, res);
     if (!conversation) return; // response already sent
 
+    // Archived messages stay in the database but are hidden here (Terms 4.9); an admin can
+    // still read them: GET /admin/conversations/:id/messages.
     const messages = await prisma.message.findMany({
-      where: { conversationId: conversation.id },
+      where: { conversationId: conversation.id, archivedAt: null },
       orderBy: { createdAt: "asc" },
     });
 

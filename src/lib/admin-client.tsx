@@ -497,3 +497,60 @@ export function useAdminComplaints() {
   if (!ctx) throw new Error("useAdminComplaints must be used within AdminComplaintsProvider");
   return ctx;
 }
+
+// ---- Messages (Terms 4.9) ---------------------------------------------------
+//
+// Archived messages (older than 60 days) are hidden from the two people in a
+// conversation but stay readable here. Each look is recorded in the activity log by id.
+
+export interface AdminConversationParticipant {
+  id: string;
+  name: string;
+  /** The account was deleted: the name is already "Deleted user". */
+  deleted: boolean;
+}
+
+export interface AdminConversationContext {
+  kind: "listing" | "service";
+  id: string;
+  title: string;
+}
+
+export interface AdminConversationSummary {
+  id: string;
+  participants: AdminConversationParticipant[];
+  context: AdminConversationContext | null;
+  messageCount: number;
+  archivedCount: number;
+  updatedAt: string;
+}
+
+export interface AdminConversationMessage {
+  id: string;
+  senderId: string;
+  senderName: string | null;
+  body: string;
+  createdAt: string;
+  readAt: string | null;
+  /** Set once the message is archived (hidden from the two people). */
+  archivedAt: string | null;
+}
+
+export interface AdminConversationDetail {
+  conversation: {
+    id: string;
+    participants: AdminConversationParticipant[];
+    context: AdminConversationContext | null;
+  };
+  messages: AdminConversationMessage[];
+}
+
+/** Every conversation the account is in, newest activity first. Plain on-demand fetch (it is logged). */
+export function fetchUserConversations(userId: string): Promise<AdminConversationSummary[]> {
+  return apiAuthedRequest<AdminConversationSummary[]>(`/admin/conversations?userId=${encodeURIComponent(userId)}`);
+}
+
+/** One conversation's messages, archived ones included and marked. */
+export function fetchConversationMessages(conversationId: string): Promise<AdminConversationDetail> {
+  return apiAuthedRequest<AdminConversationDetail>(`/admin/conversations/${encodeURIComponent(conversationId)}/messages`);
+}

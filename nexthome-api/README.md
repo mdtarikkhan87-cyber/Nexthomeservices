@@ -176,6 +176,38 @@ The migration adds columns to `users`, `service_listings` and `advertisements`, 
 reads them. Run `prisma migrate deploy` against production **before** deploying (see above);
 the new columns are nullable or default to "published", so the old code keeps working meanwhile.
 
+## Message retention (archiving)
+
+Terms 4.9: messages are **archived, not deleted,** once they are more than 60 days old, counted
+from when they were sent. An archived message (`messages.archivedAt` set):
+
+- is hidden from the two people in the conversation (`GET /conversations` and
+  `GET /conversations/:id/messages` only read `archivedAt IS NULL`; the inbox preview is the newest
+  visible message, and a conversation whose messages are all archived stays listed, empty);
+- stays in the database and is readable by an admin: `GET /admin/conversations?userId=<id>` finds a
+  user's conversations (with archived counts) and `GET /admin/conversations/:id/messages`
+  returns every message, archived ones marked (`?archived=all|only|exclude`). Both are logged in the
+  audit log by id only, never by name.
+
+```bash
+node scripts/archive-old-messages.js                 # DRY RUN: counts only (the default)
+node scripts/archive-old-messages.js --execute       # really archive (local database only)
+node scripts/archive-old-messages.js --execute --allow-remote-database   # production
+# --now=<ISO date> simulates the date (on production: dry run only), --json prints the full report
+```
+
+It prints a before/after table (all / visible / archived), is safe to run repeatedly, works in
+batches, and never deletes anything. Same safety rules as the purge: dry-run by default,
+`--allow-remote-database` for a non-local database, `--execute` with `--now` refused on a
+non-local database. Nothing runs it automatically: like the purge it needs its own **Railway cron
+service** (start command `node scripts/archive-old-messages.js --execute --allow-remote-database`,
+for example `30 3 * * *`). The code that decides what is archived is `src/lib/message-archive.js`;
+there is no "under investigation" flag on a message or conversation today, so nothing is exempt.
+
+**Deploying (order matters):** run `prisma migrate deploy` (migration `add_message_archiving`) against
+production **before** deploying the code, which selects the new column; then do a dry run in
+production and read it before creating the cron service.
+
 ## Uploads
 
 Presigned S3 PUT URLs (`POST /uploads/presign`). S3 is mandatory in production. Outside
