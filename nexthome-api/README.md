@@ -122,7 +122,11 @@ A soft delete with a **30-day grace period** (`GRACE_DAYS` in `src/lib/account-d
    id) fall back to matching the current name and role, skipping a name another live account
    shares ("ambiguous"). The purge report and script output give the three counts separately.
    When a user changes their phone number (`PATCH /auth/me`), the signup OTP rows for the OLD
-   number are deleted in the same transaction, so none is left that the purge could not find. Trust
+   number are deleted in the same transaction, so none is left that the purge could not find, and
+   once the change is committed the files left in the old number's signup folder
+   (`documents/pending-<sha256 of the old phone>/`) are deleted too. That second step is best
+   effort: a storage failure is logged and never fails the phone change, and a file a role or company
+   paper still points at is kept (the purge removes it through that stored key). Trust
    documents are swept from both `documents/<userId>/` and the signup folder
    `documents/pending-<sha256 of phone>/`, so replaced, abandoned and rejected uploads go too.
 

@@ -6,6 +6,7 @@ const { body, validationResult } = require("express-validator");
 
 const prisma = require("../lib/prisma");
 const { isPreRegistrationDocumentKey } = require("../lib/document-key");
+const { removeOldSignupDocuments } = require("../lib/account-purge");
 const { COMPANY_DOCUMENTS, parseDateOfBirth, formatDateOnly } = require("../lib/identity");
 const { authenticate } = require("../middleware/auth.middleware");
 const { sendEmail, buildWelcomeEmailHtml } = require("../lib/email");
@@ -440,6 +441,10 @@ router.patch(
       }
       return tx.user.update({ where: { id: existing.id }, data, include: { roles: true } });
     });
+
+    // After the change is committed: the old number's signup upload folder in storage. Best effort
+    // (it never throws and the phone change stands if it fails); files a role still points at are kept.
+    if (phoneChanged && existing.phone) await removeOldSignupDocuments(existing.phone);
 
     // Keep the user's other tabs (and the header's name/email) in step.
     publishAccountChange(user.id, {

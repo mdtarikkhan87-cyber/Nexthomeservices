@@ -420,4 +420,60 @@ async function purgeDueAccounts({ now = new Date(), dryRun = true, limit = 50, u
   };
 }
 
-module.exports = { purgeDueAccounts, purgeAccount, tombstoneData, defaultStorage };
+// A user changed their phone number: remove what the OLD number left in the signup upload
+// folder (documents/pending-<sha256 of the old phone>/), which nothing records once the number
+// is replaced, so the purge could never sweep it later. Best effort by design: the database
+// cleanup that runs with the phone change matters more, so this NEVER throws. A failure
+// (S3 error, a refused delete, a timeout) is logged and the phone change still stands.
+//
+// Files a role or company paper still points at are KEPT: a document uploaded at signup is
+// stored under that folder and may be the one an admin is about to review. Those are removed
+// by the purge through the key stored on the row, exactly as before.
+//
+// Returns { deleted, kept, failed } (for tests and logs); never the phone or the keys.
+const SIGNUP_FOLDER_TIMEOUT_MS = 10000;
+async function removeOldSignupDocuments(oldPhone, { storage = defaultStorage, timeoutMs = SIGNUP_FOLDER_TIMEOUT_MS } = {}) {
+  const result = { deleted: 0, kept: 0, failed: 0 };
+  const work = (async () => {
+    for (const folder of phoneForms(oldPhone).map(preRegistrationFolder)) {
+      const keys = await storage.listKeys(folder);
+      if (keys.length === 0) continue;
+      const [roleRefs, companyRefs] = await Promise.all([
+        prisma.userRole.findMany({ where: { documentUrl: { startsWith: folder } }, select: { documentUrl: true } }),
+        prisma.userDocument.findMany({ where: { documentUrl: { startsWith: folder } }, select: { documentUrl: true } }),
+      ]);
+      const inUse = new Set([...roleRefs, ...companyRefs].map((r) => r.documentUrl));
+      for (const key of keys) {
+        if (inUse.has(key)) {
+          result.kept += 1;
+          continue;
+        }
+        try {
+          await storage.deleteKey(key);
+          result.deleted += 1;
+        } catch (err) {
+          result.failed += 1;
+          console.error(`[phone-change] Couldn't delete a leftover signup file: ${err?.name || err}`);
+        }
+      }
+    }
+  })();
+  let timer;
+  try {
+    await Promise.race([
+      work,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("timed out")), timeoutMs);
+      }),
+    ]);
+  } catch (err) {
+    work.catch(() => {}); // a late failure after the timeout is not an unhandled rejection
+    result.failed += 1;
+    console.error(`[phone-change] Couldn't clean up the old signup folder: ${err?.name && err.name !== "Error" ? err.name : err?.message || err}`);
+  } finally {
+    clearTimeout(timer);
+  }
+  return result;
+}
+
+module.exports = { purgeDueAccounts, purgeAccount, tombstoneData, defaultStorage, removeOldSignupDocuments };
