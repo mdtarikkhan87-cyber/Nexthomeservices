@@ -56,6 +56,11 @@ export default function AdminUsersPage() {
               className="rounded-[var(--radius-card)] border border-[var(--color-border-hairline)] bg-[var(--color-surface-raised)] p-5 shadow-[var(--elevation-xs)]"
             >
               <p className="font-bold text-[var(--color-text-primary)]">{user.name}</p>
+              {user.accountType === "company" && (
+                <p className="u-ui mt-0.5 text-sm text-[var(--color-text-secondary)]">
+                  Company: <span className="font-bold text-[var(--color-text-primary)]">{user.companyName ?? "name not given"}</span>
+                </p>
+              )}
               <ul className="mt-3 flex flex-col gap-2.5">
                 {user.roles.map((row) => {
                   const badge = ROLE_STATE_BADGE[row.state];

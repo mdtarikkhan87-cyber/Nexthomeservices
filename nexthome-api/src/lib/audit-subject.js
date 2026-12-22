@@ -16,6 +16,8 @@ const USER_AUDIT_ACTIONS = [
   "Verified user role",
   "Rejected user role",
   "Viewed user document",
+  "Viewed company certificate",
+  "Viewed proof of address",
   "Activated subscription",
   "Deactivated subscription",
 ];

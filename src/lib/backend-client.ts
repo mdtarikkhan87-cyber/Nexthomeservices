@@ -32,6 +32,10 @@ interface BackendUser {
   emailVerifiedAt: string | null;
   createdAt: string;
   roles: BackendUserRole[];
+  /** Verification Check (Terms 5.12.4). "YYYY-MM-DD", or null when none is on file. */
+  dateOfBirth?: string | null;
+  accountType?: "individual" | "company";
+  companyName?: string | null;
   /** Set while the account is scheduled for deletion (see apiDeleteAccount). */
   deletionRequestedAt?: string | null;
   deletionScheduledFor?: string | null;
@@ -209,8 +213,18 @@ export interface RegisterInput {
   phoneVerificationToken?: string;
   /** From apiPreRegisterPresignDocument + the resulting S3 upload — moves
       every role in `roles` straight to pending_admin_document_review at
-      creation instead of a separate authenticated call afterward. */
+      creation instead of a separate authenticated call afterward. For a
+      company this is the representative's government ID. */
   documentUrl?: string;
+  /** Verification Check (Terms 5.12.4). "individual" when omitted. */
+  accountType?: "individual" | "company";
+  /** Individuals: "YYYY-MM-DD", compared by our team with the photo ID. */
+  dateOfBirth?: string;
+  /** Companies: as it appears on the CAC certificate. */
+  companyName?: string;
+  /** Companies: the uploaded CAC certificate and proof of address. */
+  cacCertificateUrl?: string;
+  proofOfAddressUrl?: string;
 }
 
 export async function apiRegister(input: RegisterInput): Promise<void> {
@@ -261,7 +275,7 @@ export async function apiResetPassword(token: string, password: string): Promise
 
 /** Fetches the current user + roles, translated into frontend-shaped data.
     Returns null if there's no valid session (no token, or refresh failed). */
-export async function apiFetchCurrentUser(): Promise<{ id: string; name: string; email: string; isAdmin: boolean; phone?: string; createdAt: string; phoneVerified: boolean; emailVerified: boolean; deletionScheduledFor?: string; roles: RoleName[]; heldRoles: HeldRole[] } | null> {
+export async function apiFetchCurrentUser(): Promise<{ id: string; name: string; email: string; isAdmin: boolean; phone?: string; createdAt: string; phoneVerified: boolean; emailVerified: boolean; deletionScheduledFor?: string; dateOfBirth?: string; accountType: "individual" | "company"; companyName?: string; roles: RoleName[]; heldRoles: HeldRole[] } | null> {
   // After a page reload the in-memory access token is gone; the httpOnly
   // refresh cookie is what restores the session. Skip the round trip for
   // visitors who've never signed in on this browser.
@@ -280,6 +294,9 @@ export async function apiFetchCurrentUser(): Promise<{ id: string; name: string;
       phoneVerified: Boolean(user.phoneVerifiedAt),
       emailVerified: Boolean(user.emailVerifiedAt),
       deletionScheduledFor: user.deletionScheduledFor ?? undefined,
+      dateOfBirth: user.dateOfBirth ?? undefined,
+      accountType: user.accountType ?? "individual",
+      companyName: user.companyName ?? undefined,
       roles: user.roles.map((r) => ROLE_TO_FRONTEND[r.role]),
       heldRoles: toFrontendRoles(user.roles),
     };
@@ -394,10 +411,18 @@ export async function apiGetPresignedUpload(input: {
   });
 }
 
-export async function apiSubmitTrustDocument(role: RoleName, documentUrl: string): Promise<void> {
+/** Verification Check extras: an individual gives (or corrects) a date of birth; a
+    company sends its CAC certificate and proof of address with the ID. */
+export interface TrustDocumentExtras {
+  dateOfBirth?: string;
+  cacCertificateUrl?: string;
+  proofOfAddressUrl?: string;
+}
+
+export async function apiSubmitTrustDocument(role: RoleName, documentUrl: string, extras: TrustDocumentExtras = {}): Promise<void> {
   const backendRole = ROLE_TO_BACKEND[role];
   await authedRequest(`/trust/roles/${backendRole}/document`, {
     method: "POST",
-    body: JSON.stringify({ documentUrl }),
+    body: JSON.stringify({ documentUrl, ...extras }),
   });
 }

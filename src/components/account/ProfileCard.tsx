@@ -26,7 +26,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 }
 
 export function ProfileCard() {
-  const { user, refreshUser } = useAuth();
+  const { user, roles, refreshUser } = useAuth();
 
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
@@ -43,6 +43,10 @@ export function ProfileCard() {
 
   if (!user) return null;
 
+  // Once any role is verified the name is what our team checked against the ID, so the
+  // server refuses a change (same rule as the date of birth).
+  const nameLocked = roles.some((r) => r.state === "role-verified");
+
   const startEdit = () => {
     setName(user.name);
     setPhone(user.phone);
@@ -58,7 +62,7 @@ export function ProfileCard() {
     if (!phone || !isValidPhoneNumber(phone)) return setError("Enter a valid phone number.");
 
     const patch: { name?: string; phone?: string } = {};
-    if (trimmed !== user.name) patch.name = trimmed;
+    if (trimmed !== user.name && !nameLocked) patch.name = trimmed;
     if (phone !== user.phone) patch.phone = phone;
     if (Object.keys(patch).length === 0) {
       setEditing(false);
@@ -139,7 +143,14 @@ export function ProfileCard() {
         <form onSubmit={save} className="mt-4 flex flex-col gap-4">
           <div>
             <Label htmlFor="profile-name">Full name</Label>
-            <Input id="profile-name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
+            <Input
+              id="profile-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              autoComplete="name"
+              disabled={nameLocked}
+              hint={nameLocked ? "Your name has been checked against your ID, so it can't be changed here. Contact support." : undefined}
+            />
           </div>
           <PhoneNumberField
             id="profile-phone"
