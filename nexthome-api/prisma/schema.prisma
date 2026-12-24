@@ -206,6 +206,7 @@ model User {
   feedback      Feedback[]
   payments      Payment[]
   subscription  Subscription?
+  refunds       Refund[]
   otpCodes      OtpCode[]
   emailVerificationTokens EmailVerificationToken[]
   passwordResetTokens     PasswordResetToken[]
@@ -232,10 +233,14 @@ model UserRole {
   context           ListingType?       // tenant_buyer only: "rent" | "sale"
   documentUrl         String?    // Basic Trust Layer — ID/utility bill, submitted by landlord/service-provider
   documentSubmittedAt DateTime?
+  /// When a PAID subscription on this role runs out (the role then reverts to the free tier,
+  /// see lib/subscription-settle.js). NULL means no expiry: an admin comp, or no subscription.
+  subscriptionExpiresAt DateTime?
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
 
   @@unique([userId, role])
+  @@index([subscriptionExpiresAt])
   @@map("user_roles")
 }
 
@@ -584,6 +589,12 @@ model Payment {
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
   subscriptionLastPaidBy Subscription?
+  /// What this payment was for: "new" (a fresh or renewed period) or "upgrade" (a change of plan
+  /// mid-period). The amount and credit were fixed when the checkout started (lib/billing.js).
+  intent        String?
+  creditKobo    Int           @default(0) // value of the unused old period credited against an upgrade
+  basePeriodEnd DateTime?     // the subscription's period end when an upgrade was quoted: if it moved, the quote is stale
+  refund        Refund?
 
   @@index([userId])
   @@map("payments")
@@ -592,6 +603,13 @@ model Payment {
 enum SubscriptionStatus {
   active
   expired
+  cancelled
+}
+
+enum RefundStatus {
+  pending
+  processed
+  failed
 }
 
 /// A user's paid access (placeholder: one plan, no tiers yet). No row means "none". The
@@ -608,10 +626,50 @@ model Subscription {
   /// The confirmed payment that last started or extended it.
   lastPaymentId      String?            @unique
   lastPayment        Payment?           @relation(fields: [lastPaymentId], references: [id], onDelete: SetNull)
+  /// The plan key in lib/payment-plans.js that is currently paid for.
+  plan               String             @default("monthly")
+  /// Everything paid for the CURRENT period (an upgrade's credit counts): the base for a refund.
+  amountPaidKobo     Int                @default(0)
+  /// When the current contract was formed: the moment its payment was confirmed. The 3-day
+  /// cancellation window and the "days used" count both run from here.
+  contractStartedAt  DateTime           @default(now())
+  /// A cancel asked for after the 3-day window: no refund, access runs to the period end.
+  cancelRequestedAt  DateTime?
+  /// Cancelled inside the window: access ended then.
+  cancelledAt        DateTime?
+  /// A downgrade asked for mid-period; takes effect when the paid period ends.
+  scheduledPlan      String?
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 
   @@map("subscriptions")
+}
+
+/// A refund of one payment, tracked like the payment itself: our row first (so a retry can never
+/// refund twice), then Paystack's refund API, then its webhooks. One refund per payment.
+model Refund {
+  id               String       @id @default(cuid())
+  paymentId        String       @unique
+  payment          Payment      @relation(fields: [paymentId], references: [id])
+  userId           String
+  user             User         @relation(fields: [userId], references: [id])
+  amountKobo       Int
+  status           RefundStatus @default(pending)
+  reason           String       // "cancellation" | "stale_purchase" | "stale_upgrade"
+  /// How the amount was worked out (cancellations): days charged, the charge for them, the admin fee.
+  daysCharged      Int?
+  chargedKobo      Int?
+  feeKobo          Int?
+  paystackRefundId String?      @unique
+  expectedAt       DateTime?
+  processedAt      DateTime?
+  failureReason    String?
+  attempts         Int          @default(0)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  @@index([userId])
+  @@map("refunds")
 }
 
 // ---------------------------------------------------------------------------

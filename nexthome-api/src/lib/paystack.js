@@ -49,6 +49,21 @@ const initializeTransaction = ({ email, amountKobo, currency, reference, callbac
 /** Asks Paystack what happened to a transaction. A trusted server-to-server answer. */
 const verifyTransaction = (reference) => request("GET", `/transaction/verify/${encodeURIComponent(reference)}`);
 
+// ---- Refunds (https://paystack.com/docs/api/refund/) -------------------------------------------
+// A refund is asked for by the ORIGINAL transaction's reference (or id) and an amount in kobo; it can
+// be partial. Paystack queues it ("pending") and settles it later; in test mode it stays "pending".
+// It refuses a refund that would take the total refunded past what the transaction paid.
+
+/** Asks Paystack to refund part or all of a successful transaction. Returns the refund object. */
+const createRefund = ({ transactionReference, amountKobo, currency, customerNote, merchantNote }) =>
+  request("POST", "/refund", { transaction: transactionReference, amount: amountKobo, currency, customer_note: customerNote, merchant_note: merchantNote });
+
+/** One refund by Paystack's refund id. */
+const fetchRefund = (refundId) => request("GET", `/refund/${encodeURIComponent(refundId)}`);
+
+/** Every refund Paystack holds for a transaction (by its NUMERIC transaction id): the "did the last try get through?" check. */
+const listRefundsForTransaction = (transactionId) => request("GET", `/refund?transaction=${encodeURIComponent(transactionId)}`);
+
 /**
  * Is this request really from Paystack? Per their docs the x-paystack-signature header is the
  * HMAC-SHA512 (hex) of the EXACT raw request body, keyed with the secret key. `rawBody` must be
@@ -65,4 +80,14 @@ function verifySignature(rawBody, signatureHeader) {
   return crypto.timingSafeEqual(given, expected);
 }
 
-module.exports = { isConfigured, publicKey, initializeTransaction, verifyTransaction, verifySignature, PaystackError };
+module.exports = {
+  isConfigured,
+  publicKey,
+  initializeTransaction,
+  verifyTransaction,
+  createRefund,
+  fetchRefund,
+  listRefundsForTransaction,
+  verifySignature,
+  PaystackError,
+};

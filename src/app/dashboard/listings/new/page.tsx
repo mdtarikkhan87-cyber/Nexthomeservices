@@ -10,6 +10,8 @@ import { useAuth } from "@/lib/auth-context";
 import { useNotifications } from "@/lib/notification-context";
 import { useListings } from "@/lib/listings-context";
 import { uploadListingPhoto, CreateListingInput } from "@/lib/listings-client";
+import { ApiError } from "@/lib/backend-client";
+import { fetchSubscriptionOverview, ListingAllowance } from "@/lib/subscription-client";
 import {
   AMENITY_LABELS,
   Amenity,
@@ -56,6 +58,10 @@ type Outcome = "blocked" | "subscription" | "submitted" | null;
 // intercepted by ProtectedLink in the header, the route is guarded by
 // AuthRequired in dashboard/layout.tsx, and submission still requires the
 // Landlord role to be `role-verified` and the subscription to be `active`.
+function allowanceText(a: ListingAllowance) {
+  return `You have used all ${a.slots} of your listing ${a.slots === 1 ? "slot" : "slots"} for the last ${a.windowDays} days. A slot frees up ${a.windowDays} days after its listing was posted, or you can upgrade your plan.`;
+}
+
 export default function PostPropertyPage() {
   const router = useRouter();
   const { roles, refreshUser } = useAuth();
@@ -67,6 +73,8 @@ export default function PostPropertyPage() {
   const [errors, setErrors] = useState<DraftErrors>({});
   const [imageError, setImageError] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome>(null);
+  // Set when the plan's listing allowance is used up (see the "subscription" outcome below).
+  const [allowanceMessage, setAllowanceMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -169,9 +177,18 @@ export default function PostPropertyPage() {
       setOutcome("blocked");
       return;
     }
-    if (freshLandlordRole?.subscriptionState !== "active") {
-      setOutcome("subscription");
-      return;
+    // What a landlord may post is decided by their plan's listing allowance (a free landlord gets
+    // one slot), not by whether they pay: the server counts the slots and refuses an extra
+    // listing. Asking first only saves uploading photos for a listing that would be refused.
+    try {
+      const { allowance } = await fetchSubscriptionOverview();
+      if (allowance.remaining <= 0) {
+        setAllowanceMessage(allowanceText(allowance));
+        setOutcome("subscription");
+        return;
+      }
+    } catch {
+      /* couldn't check: go ahead, the server enforces it either way */
     }
 
     const shared = isSharedDraft(draft);
@@ -237,6 +254,11 @@ export default function PostPropertyPage() {
       });
       setOutcome("submitted");
     } catch (err) {
+      if (err instanceof ApiError && err.code === "LISTING_ALLOWANCE_REACHED") {
+        setAllowanceMessage(err.message);
+        setOutcome("subscription");
+        return;
+      }
       setSubmitError(err instanceof Error ? err.message : "Something went wrong submitting your listing.");
     } finally {
       setSubmitting(false);
@@ -265,12 +287,12 @@ export default function PostPropertyPage() {
   if (outcome === "subscription") {
     return (
       <div className="max-w-xl">
-        <h1 className="u-heading text-2xl text-[var(--color-text-primary)]">Subscribe to publish</h1>
+        <h1 className="u-heading text-2xl text-[var(--color-text-primary)]">You’ve used your listing slots</h1>
         <p className="mt-2 text-[var(--color-text-secondary)]">
-          There is no free listing tier. Your details are kept as a draft until you subscribe.
+          {allowanceMessage ?? "Your plan’s listing slots are all in use."} Your details are kept as a draft.
         </p>
         <div className="mt-5 flex flex-wrap gap-2.5">
-          <Button onClick={() => router.push("/dashboard/subscription")}>Go to Subscription</Button>
+          <Button onClick={() => router.push("/dashboard/subscription")}>See plans and upgrade</Button>
           <Button variant="secondary" onClick={() => setOutcome(null)}>
             Back to draft
           </Button>

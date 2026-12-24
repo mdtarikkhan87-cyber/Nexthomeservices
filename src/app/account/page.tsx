@@ -116,7 +116,7 @@ function AccountContent() {
                     <StatusBadge
                       kind={r.subscriptionState === "active" ? "verified" : "pending"}
                       dense
-                      label={r.subscriptionState === "active" ? "Subscription active" : "Subscription inactive"}
+                      label={r.subscriptionState === "active" ? "Paid plan" : "Free plan"}
                     />
                   )}
                 </div>
@@ -150,6 +150,13 @@ function AccountContent() {
               {r.state === "role-added" && (
                 <Button size="dense" onClick={() => setPendingTrustRole(r.role)}>
                   Finish verification
+                </Button>
+              )}
+              {/* Plans live with the account: the Upgrade page shows the current
+                  plan, listing slots used, upgrading and cancelling. */}
+              {r.role === "landlord" && (
+                <Button size="dense" onClick={() => router.push("/dashboard/subscription")}>
+                  Upgrade
                 </Button>
               )}
               {/* Switching from here lands on the role's home too, exactly as

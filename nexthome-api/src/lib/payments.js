@@ -2,36 +2,86 @@ const crypto = require("crypto");
 
 const prisma = require("./prisma");
 const paystack = require("./paystack");
-const { PLANS } = require("./payment-plans");
-
-const DAY_MS = 24 * 60 * 60 * 1000;
+const billing = require("./billing");
+const { PLANS, FREE_PLAN, PLACEHOLDER_CANCELLATION_FEE_KOBO, CANCELLATION_WINDOW_DAYS, CONTACT_EMAIL } = require("./payment-plans");
+const { getListingAllowance } = require("./listing-allowance");
+const { settleExpiredSubscriptions } = require("./subscription-settle");
+const { publishRoleChange, ACTOR } = require("./realtime");
+const { sendEmail } = require("./email");
 
 // PAYMENT RECORDS ARE THE SOURCE OF TRUTH for "did this user actually pay". A payment becomes
 // `confirmed` only here, from Paystack's own word (a signature-verified webhook, or a verify
-// call this server makes itself), never from anything the browser says.
+// call this server makes itself), never from anything the browser says. What a payment is worth
+// (a new period, an upgrade) was fixed when the checkout started, from lib/billing.js.
 //
 // IDEMPOTENCY. Paystack retries webhooks, and the same event can arrive twice at once. The
 // dedupe key is the payment's unique `reference`, and the whole decision is ONE conditional
 // UPDATE ("set confirmed WHERE this row is not confirmed yet"): Postgres lets exactly one
-// caller win it. Only the winner extends the subscription, in the same transaction. Every other
+// caller win it. Only the winner changes the subscription, in the same transaction. Every other
 // delivery finds the row already confirmed and changes nothing.
 
-/** A fresh reference. Paystack allows only letters, digits, "-", "." and "=". */
 const newReference = () => `nh-${crypto.randomUUID().replace(/-/g, "")}`;
 
-/** Creates the pending record BEFORE Paystack is called, so a fast webhook always finds it. */
-async function createPendingPayment({ userId, planKey }) {
+/**
+ * Starts a checkout: works out what this plan costs THIS account right now (lib/billing.js),
+ * and writes the pending record BEFORE Paystack is called, so a fast webhook always finds it.
+ * Returns { ok: true, payment } or { ok: false, code, message } when the plan can't be bought now.
+ */
+async function createPendingPayment({ userId, planKey, now = new Date() }) {
+  const current = await prisma.subscription.findUnique({ where: { userId } });
+  const quote = billing.quotePurchase({ current, targetKey: planKey, now });
+  if (!quote.ok) return quote;
   const plan = PLANS[planKey];
-  return prisma.payment.create({
-    data: { userId, method: "paystack", amount: plan.amountKobo, currency: plan.currency, purpose: planKey, status: "pending", reference: newReference() },
+  const payment = await prisma.payment.create({
+    data: {
+      userId,
+      method: "paystack",
+      amount: quote.amountKobo,
+      currency: plan.currency,
+      purpose: planKey,
+      status: "pending",
+      reference: newReference(),
+      intent: quote.intent,
+      creditKobo: quote.creditKobo,
+      basePeriodEnd: quote.basePeriodEnd,
+    },
   });
+  return { ok: true, payment, quote };
 }
 
-// None / active / expired, from the row and the clock.
+// none / active / expired / cancelled, from the row and the clock.
 function effectiveSubscription(sub, now = new Date()) {
-  if (!sub) return { status: "none", currentPeriodStart: null, currentPeriodEnd: null };
-  const live = sub.status === "active" && sub.currentPeriodEnd > now;
-  return { status: live ? "active" : "expired", currentPeriodStart: sub.currentPeriodStart, currentPeriodEnd: sub.currentPeriodEnd };
+  if (!sub) return { status: "none", plan: null, currentPeriodStart: null, currentPeriodEnd: null };
+  const status = sub.status === "cancelled" ? "cancelled" : billing.isRunning(sub, now) ? "active" : "expired";
+  return { status, plan: sub.plan, currentPeriodStart: sub.currentPeriodStart, currentPeriodEnd: sub.currentPeriodEnd };
+}
+
+// The role's access flag follows the subscription, using the field every existing check reads.
+// An admin comp (active, no expiry) is never shortened or replaced by a payment.
+async function grantAccess(tx, userId, periodEnd) {
+  const role = await tx.userRole.findUnique({ where: { userId_role: { userId, role: "landlord" } } });
+  if (!role) return null;
+  const comp = role.subscriptionState === "active" && role.subscriptionExpiresAt === null;
+  if (comp) return role;
+  return tx.userRole.update({ where: { id: role.id }, data: { subscriptionState: "active", subscriptionExpiresAt: periodEnd } });
+}
+
+// Ends payment-sourced access now (a cancellation inside the window). A comp stays.
+async function revokePaidAccess(tx, userId) {
+  const role = await tx.userRole.findUnique({ where: { userId_role: { userId, role: "landlord" } } });
+  if (!role || role.subscriptionExpiresAt === null) return role;
+  return tx.userRole.update({ where: { id: role.id }, data: { subscriptionState: "inactive", subscriptionExpiresAt: null } });
+}
+
+// A confirmed payment that no longer fits the account's situation (the quote went stale between
+// starting the checkout and paying: the plan was cancelled, ended, or bought elsewhere meanwhile).
+// The customer paid, so the money goes back instead of buying the wrong thing.
+function staleReason(payment, current, now) {
+  if (payment.intent === "upgrade") {
+    const same = current && billing.isRunning(current, now) && payment.basePeriodEnd && current.currentPeriodEnd.getTime() === payment.basePeriodEnd.getTime();
+    return same ? null : "stale_upgrade";
+  }
+  return billing.isRunning(current, now) ? "stale_purchase" : null;
 }
 
 /**
@@ -39,8 +89,9 @@ function effectiveSubscription(sub, now = new Date()) {
  * Safe to call any number of times, concurrently, for the same transaction.
  *
  * Returns { outcome }, one of:
- *   "confirmed"           this call confirmed the payment and started/extended the subscription
+ *   "confirmed"           this call confirmed the payment and started/changed the subscription
  *   "already-confirmed"   it was confirmed before; nothing changed
+ *   "refunded-stale"      confirmed, but it no longer fitted the account: a full refund was started
  *   "unknown-reference"   not one of our payments; ignored
  *   "mismatch"            Paystack reports success for a different amount/currency than we asked
  *                         for: NOT confirmed, marked failed, logged for a human
@@ -66,9 +117,7 @@ async function applyTransaction(data, { now = new Date() } = {}) {
     console.error(`[payments] Paystack reported a success for ${payment.reference} that doesn't match the amount we asked for. Not confirmed; needs a look.`);
     return { outcome: "mismatch" };
   }
-
-  const plan = PLANS[payment.purpose];
-  if (!plan) {
+  if (!PLANS[payment.purpose]) {
     // A plan that no longer exists in the table: don't guess how much access it bought.
     await prisma.payment.updateMany({ where: { id: payment.id, status: { not: "confirmed" } }, data: { status: "failed", failureReason: "unknown_plan" } });
     console.error(`[payments] ${payment.reference} was paid for a plan that no longer exists. Not confirmed; needs a look.`);
@@ -76,30 +125,63 @@ async function applyTransaction(data, { now = new Date() } = {}) {
   }
 
   const paidAt = data.paid_at ? new Date(data.paid_at) : now;
-  const won = await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     // The ONE decision. Exactly one concurrent caller gets count 1.
     const claimed = await tx.payment.updateMany({
       where: { id: payment.id, status: { not: "confirmed" } },
       data: { status: "confirmed", paidAt: Number.isNaN(paidAt.getTime()) ? now : paidAt, externalRef: data.id != null ? String(data.id) : null, failureReason: null },
     });
-    if (claimed.count === 0) return false;
+    if (claimed.count === 0) return { kind: "lost" };
 
     // Serialise subscription changes per user (two different payments for one person).
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${payment.userId} FOR UPDATE`;
-    const existing = await tx.subscription.findUnique({ where: { userId: payment.userId } });
-    const stillActive = existing && existing.status === "active" && existing.currentPeriodEnd > now;
-    const start = stillActive ? existing.currentPeriodStart : now;
-    const end = new Date((stillActive ? existing.currentPeriodEnd : now).getTime() + plan.periodDays * DAY_MS);
+    const current = await tx.subscription.findUnique({ where: { userId: payment.userId } });
+
+    const stale = staleReason(payment, current, now);
+    if (stale) {
+      const refund = await tx.refund.create({ data: { paymentId: payment.id, userId: payment.userId, amountKobo: payment.amount, reason: stale, status: "pending" } });
+      return { kind: "stale", refundId: refund.id };
+    }
+
+    // THE CONTRACT IS FORMED HERE, at the moment of confirmation (Terms 5.5): the 3-day window and
+    // the days-used count both run from `now`.
+    const next = billing.nextSubscription({ current, payment, now });
     await tx.subscription.upsert({
       where: { userId: payment.userId },
-      create: { userId: payment.userId, status: "active", currentPeriodStart: start, currentPeriodEnd: end, lastPaymentId: payment.id },
-      update: { status: "active", currentPeriodStart: start, currentPeriodEnd: end, lastPaymentId: payment.id },
+      create: { userId: payment.userId, lastPaymentId: payment.id, ...next },
+      update: { lastPaymentId: payment.id, ...next },
     });
-    return true;
+    const role = await grantAccess(tx, payment.userId, next.currentPeriodEnd);
+    return { kind: "confirmed", role, next };
   });
-  if (!won) return { outcome: "already-confirmed" };
+
+  if (result.kind === "lost") return { outcome: "already-confirmed" };
+  if (result.kind === "stale") {
+    console.error(`[payments] ${payment.reference} was paid for something that no longer fits the account; refunding it in full.`);
+    await processRefund(result.refundId);
+    return { outcome: "refunded-stale" };
+  }
   console.log(`[payments] confirmed ${payment.reference}`);
+  if (result.role) publishRoleChange(payment.userId, result.role, ACTOR.SELF);
+  sendPurchaseConfirmation(payment, result.next).catch((err) => console.error("[payments] confirmation email failed:", err?.message || err));
   return { outcome: "confirmed" };
+}
+
+// Terms 5.5: the customer is told their purchase is confirmed. Best effort: a mail outage must
+// never undo a confirmed payment.
+async function sendPurchaseConfirmation(payment, next) {
+  const user = await prisma.user.findUnique({ where: { id: payment.userId }, select: { email: true, name: true } });
+  if (!user) return;
+  const plan = PLANS[payment.purpose];
+  const naira = (k) => `₦${(k / 100).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const cancel = plan.cancellable
+    ? `You can cancel within ${CANCELLATION_WINDOW_DAYS} days of this email from Subscription in your account; the refund depends on how long you have had the plan, less an admin fee (Terms 5.5).`
+    : "Annual plans can't be cancelled or downgraded (Terms 5.9).";
+  await sendEmail({
+    to: user.email,
+    subject: `Your ${plan.label} plan is active`,
+    html: `<p>Hi ${user.name},</p><p>Thank you. We received ${naira(payment.amount)} and your <strong>${plan.label}</strong> plan is now active until <strong>${next.currentPeriodEnd.toDateString()}</strong>. It does not renew automatically.</p><p>${cancel}</p><p>Questions: ${CONTACT_EMAIL}</p>`,
+  });
 }
 
 /** For a payment still pending, asks Paystack directly and applies the answer. Never throws. */
@@ -114,4 +196,247 @@ async function reconcilePending(payment) {
   return prisma.payment.findUnique({ where: { id: payment.id } });
 }
 
-module.exports = { createPendingPayment, applyTransaction, reconcilePending, effectiveSubscription, newReference };
+// ---------------------------------------------------------------------------------------------
+// CANCELLATION. The decision is billing.computeCancellation (Terms 5.5-5.11); this applies it.
+// ---------------------------------------------------------------------------------------------
+
+const publicRefund = (r) =>
+  r && {
+    id: r.id,
+    status: r.status,
+    amountKobo: r.amountKobo,
+    reason: r.reason,
+    daysCharged: r.daysCharged,
+    chargedKobo: r.chargedKobo,
+    feeKobo: r.feeKobo,
+    requestedAt: r.createdAt,
+    expectedAt: r.expectedAt,
+    processedAt: r.processedAt,
+  };
+
+const REFUSALS = {
+  annual_not_cancellable: "Annual plans can't be cancelled or downgraded.",
+  expired: "Your plan has already ended, so there is nothing to cancel and no refund is due.",
+  already_cancelled: "This subscription was already cancelled.",
+};
+
+/**
+ * Cancels the user's subscription as Terms 5.5 allows. Returns
+ *   { ok: false, code, message }                 refused (annual, already ended, already cancelled, none)
+ *   { ok: true, outcome: "cancelled", refund }   cancelled inside the 3 days; `refund` is null when nothing is due
+ *   { ok: true, outcome: "no_refund", ... }      asked after the 3 days: no refund, access runs to the period end
+ * The cancellation and the refund RECORD are one transaction; Paystack is called only after it
+ * commits, so a failure there leaves a refund that can be retried, never a lost one.
+ */
+async function cancelSubscription(userId, { now = new Date() } = {}) {
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+    const sub = await tx.subscription.findUnique({ where: { userId } });
+    if (!sub) return { ok: false, code: "none", message: "You don't have a subscription to cancel." };
+    const decision = billing.computeCancellation(sub, now);
+    if (!decision.allowed) return { ok: false, code: decision.reason, message: REFUSALS[decision.reason] ?? "This can't be cancelled." };
+
+    if (!decision.inWindow) {
+      await tx.subscription.update({ where: { userId }, data: { cancelRequestedAt: sub.cancelRequestedAt ?? now } });
+      return { ok: true, outcome: "no_refund", accessUntil: sub.currentPeriodEnd, decision };
+    }
+
+    await tx.subscription.update({ where: { userId }, data: { status: "cancelled", cancelledAt: now, cancelRequestedAt: now, scheduledPlan: null } });
+    const role = await revokePaidAccess(tx, userId);
+    let refund = null;
+    const payment = sub.lastPaymentId ? await tx.payment.findUnique({ where: { id: sub.lastPaymentId } }) : null;
+    const amountKobo = payment ? Math.min(decision.refundKobo, payment.amount) : 0;
+    if (payment && amountKobo > 0) {
+      refund = await tx.refund.create({
+        data: { paymentId: payment.id, userId, amountKobo, status: "pending", reason: "cancellation", daysCharged: decision.daysCharged, chargedKobo: decision.chargedKobo, feeKobo: decision.feeKobo },
+      });
+    }
+    return { ok: true, outcome: "cancelled", refund, role, decision };
+  });
+
+  if (!result.ok) return result;
+  if (result.role) publishRoleChange(userId, result.role, ACTOR.SELF);
+  let refund = result.refund ?? null;
+  if (refund) {
+    await processRefund(refund.id);
+    refund = await prisma.refund.findUnique({ where: { id: refund.id } });
+  }
+  return { ok: true, outcome: result.outcome, accessUntil: result.accessUntil, decision: result.decision, refund: publicRefund(refund) ?? null };
+}
+
+/** Records a downgrade request (Terms 5.6): no refund, the lower plan starts when the paid period ends. */
+async function scheduleDowngrade(userId, targetKey, { now = new Date() } = {}) {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+    const current = await tx.subscription.findUnique({ where: { userId } });
+    const quote = billing.quoteDowngrade({ current, targetKey, now });
+    if (!quote.ok) return quote;
+    await tx.subscription.update({ where: { userId }, data: { scheduledPlan: quote.targetKey } });
+    return quote;
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// REFUNDS, tracked like payments: our row first, then Paystack's refund API, then its webhooks.
+// ---------------------------------------------------------------------------------------------
+
+// Paystack's refund states: pending, processing, processed, failed, needs-attention.
+const mapRefundStatus = (s) => (s === "processed" ? "processed" : s === "failed" ? "failed" : "pending");
+
+// Only moves forward: a processed refund is final.
+async function setRefundFromPaystack(refund, ps) {
+  if (refund.status === "processed") return refund;
+  const status = mapRefundStatus(ps.status);
+  return prisma.refund.update({
+    where: { id: refund.id },
+    data: {
+      status,
+      paystackRefundId: ps.id != null ? String(ps.id) : refund.paystackRefundId,
+      expectedAt: ps.expected_at ? new Date(ps.expected_at) : refund.expectedAt,
+      processedAt: status === "processed" ? refund.processedAt ?? new Date(ps.refunded_at ?? Date.now()) : refund.processedAt,
+      failureReason: status === "failed" ? String(ps.failure_reason ?? ps.status ?? "failed").slice(0, 200) : null,
+    },
+  });
+}
+
+/**
+ * Sends a pending (or failed) refund to Paystack. Safe to call again: it only ever sends one
+ * refund per payment.
+ *   1. Claim it (compare-and-swap on `attempts`), so two callers can't both send.
+ *   2. Ask Paystack whether it already holds a refund for that transaction (a previous attempt may
+ *      have got through and only the answer was lost), and adopt it if so.
+ *   3. Otherwise create it. A refused or unreachable call leaves the row `failed` with the reason,
+ *      for a retry; it is never marked refunded without Paystack saying it accepted one.
+ */
+async function processRefund(refundId) {
+  const refund = await prisma.refund.findUnique({ where: { id: refundId }, include: { payment: true } });
+  // Nothing to send when it is done, or when Paystack already holds it and it hasn't failed.
+  if (!refund || refund.status === "processed" || (refund.paystackRefundId && refund.status === "pending")) return refund;
+  const claim = await prisma.refund.updateMany({
+    where: { id: refund.id, status: { in: ["pending", "failed"] }, attempts: refund.attempts },
+    data: { attempts: { increment: 1 }, status: "pending", failureReason: null },
+  });
+  if (claim.count === 0) return prisma.refund.findUnique({ where: { id: refund.id } }); // someone else is on it
+
+  const fail = (reason) => prisma.refund.update({ where: { id: refund.id }, data: { status: "failed", failureReason: String(reason).slice(0, 200) } });
+  if (!paystack.isConfigured()) return fail("payments_not_configured");
+  if (!refund.payment.externalRef || !refund.payment.reference) return fail("missing_transaction_id");
+
+  try {
+    const existing = await paystack.listRefundsForTransaction(refund.payment.externalRef);
+    const live = (existing ?? []).find((r) => r.status !== "failed");
+    if (live) return setRefundFromPaystack(refund, live);
+    const created = await paystack.createRefund({
+      transactionReference: refund.payment.reference,
+      amountKobo: refund.amountKobo,
+      currency: refund.payment.currency,
+      customerNote: refund.reason === "cancellation" ? "Cancellation of your subscription" : "Your payment could not be applied",
+      merchantNote: `refund ${refund.id}`,
+    });
+    return setRefundFromPaystack(refund, created);
+  } catch (err) {
+    console.error(`[refunds] Paystack did not accept refund ${refund.id}:`, err instanceof paystack.PaystackError ? err.message : err?.name || "unexpected error");
+    return fail(err instanceof paystack.PaystackError ? err.message : "could_not_reach_paystack");
+  }
+}
+
+/** A refund webhook (refund.pending / processing / processed / failed). Matched by the original transaction's reference. */
+async function applyRefundEvent(data) {
+  const ref = typeof data?.transaction_reference === "string" ? data.transaction_reference : null;
+  if (!ref) return { outcome: "unknown-refund" };
+  const refund = await prisma.refund.findFirst({ where: { payment: { reference: ref } } });
+  if (!refund) return { outcome: "unknown-refund" };
+  const before = refund.status;
+  // A late event about an EARLIER refund attempt (one Paystack failed, since replaced) is not about this one.
+  if (refund.paystackRefundId && data.id != null && String(data.id) !== refund.paystackRefundId) return { outcome: "other-refund" };
+  const after = await setRefundFromPaystack(refund, { ...data, id: data.id });
+  return { outcome: before === after.status ? "unchanged" : "updated", status: after.status };
+}
+
+/** Asks Paystack where a refund stands (for a refund we hold an id for) and updates our row. Never throws. */
+async function refreshRefund(refund) {
+  if (!refund || !refund.paystackRefundId || refund.status === "processed" || !paystack.isConfigured()) return refund;
+  try {
+    return await setRefundFromPaystack(refund, await paystack.fetchRefund(refund.paystackRefundId));
+  } catch {
+    return refund;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the "Subscription" page shows: everything in one answer.
+// ---------------------------------------------------------------------------------------------
+async function getSubscriptionOverview(userId, { now = new Date() } = {}) {
+  await settleExpiredSubscriptions({ userId, now });
+  const [sub, role, allowance, refundRows] = await Promise.all([
+    prisma.subscription.findUnique({ where: { userId } }),
+    prisma.userRole.findUnique({ where: { userId_role: { userId, role: "landlord" } }, select: { subscriptionState: true, subscriptionExpiresAt: true } }),
+    getListingAllowance(userId, { now }),
+    prisma.refund.findMany({ where: { userId }, orderBy: { createdAt: "desc" }, take: 10 }),
+  ]);
+  const refunds = [];
+  for (const r of refundRows) refunds.push(publicRefund(await refreshRefund(r)));
+
+  const eff = effectiveSubscription(sub, now);
+  const accessOn = role?.subscriptionState === "active";
+  const decision = sub && eff.status === "active" ? billing.computeCancellation(sub, now) : null;
+  const windowEndsAt = sub ? new Date(sub.contractStartedAt.getTime() + CANCELLATION_WINDOW_DAYS * billing.DAY_MS) : null;
+  const plans = Object.values(PLANS).map((p) => {
+    const q = billing.quotePurchase({ current: sub, targetKey: p.key, now });
+    return {
+      key: p.key,
+      label: p.label,
+      amountKobo: p.amountKobo,
+      currency: p.currency,
+      periodDays: p.periodDays,
+      slots: p.slots,
+      cancellable: p.cancellable,
+      isCurrent: eff.status === "active" && sub.plan === p.key,
+      quote: q.ok ? { ok: true, intent: q.intent, amountKobo: q.amountKobo, creditKobo: q.creditKobo } : { ok: false, code: q.code, message: q.message },
+    };
+  });
+
+  return {
+    status: eff.status,
+    plan: eff.plan,
+    planLabel: eff.plan && PLANS[eff.plan] ? PLANS[eff.plan].label : null,
+    currentPeriodStart: eff.currentPeriodStart,
+    currentPeriodEnd: eff.currentPeriodEnd,
+    contractStartedAt: sub?.contractStartedAt ?? null,
+    scheduledPlan: sub?.scheduledPlan ?? null,
+    cancelRequestedAt: sub?.cancelRequestedAt ?? null,
+    access: { active: accessOn, source: !accessOn ? "none" : role.subscriptionExpiresAt ? "payment" : "admin" },
+    allowance,
+    freeSlots: FREE_PLAN.slots,
+    cancellation: decision
+      ? {
+          allowed: decision.allowed,
+          reason: decision.reason,
+          inWindow: Boolean(decision.inWindow),
+          windowEndsAt,
+          daysCharged: decision.daysCharged ?? null,
+          chargedKobo: decision.chargedKobo ?? null,
+          feeKobo: decision.inWindow ? decision.feeKobo : PLACEHOLDER_CANCELLATION_FEE_KOBO,
+          refundKobo: decision.refundKobo,
+        }
+      : null,
+    plans,
+    refunds,
+    contactEmail: CONTACT_EMAIL,
+  };
+}
+
+module.exports = {
+  createPendingPayment,
+  applyTransaction,
+  applyRefundEvent,
+  reconcilePending,
+  cancelSubscription,
+  scheduleDowngrade,
+  processRefund,
+  refreshRefund,
+  getSubscriptionOverview,
+  effectiveSubscription,
+  publicRefund,
+  newReference,
+};

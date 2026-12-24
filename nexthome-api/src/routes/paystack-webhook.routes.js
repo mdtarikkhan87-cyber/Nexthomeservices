@@ -1,7 +1,7 @@
 const express = require("express");
 
 const paystack = require("../lib/paystack");
-const { applyTransaction } = require("../lib/payments");
+const { applyTransaction, applyRefundEvent } = require("../lib/payments");
 
 const router = express.Router();
 
@@ -35,13 +35,18 @@ router.post("/", express.raw({ type: "*/*", limit: "100kb" }), async (req, res) 
     return res.status(400).json({ message: "Invalid body." });
   }
 
-  if (event?.event !== "charge.success") return res.json({ received: true, handled: false });
+  const REFUND_EVENTS = ["refund.pending", "refund.processing", "refund.processed", "refund.failed"];
+  const isRefund = REFUND_EVENTS.includes(event?.event);
+  if (event?.event !== "charge.success" && !isRefund) return res.json({ received: true, handled: false });
 
   try {
-    const { outcome } = await applyTransaction(event.data);
-    return res.json({ received: true, handled: true, outcome });
+    // A refund event says what happened to OUR refund request: pending, processed or failed.
+    const result = isRefund
+      ? await applyRefundEvent({ ...event.data, status: event.data?.status ?? event.event.slice("refund.".length) })
+      : await applyTransaction(event.data);
+    return res.json({ received: true, handled: true, outcome: result.outcome });
   } catch (err) {
-    console.error("[webhook] Failed to process charge.success:", err?.name || "unexpected error");
+    console.error(`[webhook] Failed to process ${event.event}:`, err?.name || "unexpected error");
     return res.status(500).json({ message: "Couldn't process the event." });
   }
 });

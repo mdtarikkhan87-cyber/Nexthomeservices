@@ -1,23 +1,81 @@
-// WHAT CAN BE BOUGHT. PLACEHOLDER ONLY.
+// WHAT CAN BE BOUGHT. EVERY NUMBER IN THIS FILE IS A PLACEHOLDER.
 //
-// The client has not decided the real subscription tiers or prices yet. This first pass proves
-// the payment plumbing (checkout, webhook, payment record, subscription) with ONE made-up plan.
-// When the real numbers arrive, they go in this table and nothing else changes: the amount the
-// customer is charged is always read from here on the server, never from the request.
+// The client has not confirmed the real tiers, prices, allowances or fees. They all live HERE and
+// nowhere else: the server always charges and counts from this table, never from the request, so
+// swapping in the real numbers later is an edit to this file, not new code.
 //
-// Amounts are in KOBO (1 naira = 100 kobo), which is what Paystack expects.
-const PLACEHOLDER_UPGRADE_PRICE_KOBO = 500000; // PLACEHOLDER: ₦5,000. NOT a real price.
-const PLACEHOLDER_UPGRADE_DAYS = 30; // PLACEHOLDER length of access.
+// Money is in KOBO (1 naira = 100 kobo), which is what Paystack expects.
 
+// ---- Free ("basic service", Terms 5.3) -------------------------------------------------------
+// PLACEHOLDER. PRD section 6.5 says "no free listing tier"; the Terms (4.2, 5.3) and the phase 1
+// brief describe a basic service with one ad. Set this to 0 to go back to "a subscription is
+// required before the first listing".
+const PLACEHOLDER_FREE_SLOTS = 1;
+
+// ---- Paid monthly ----------------------------------------------------------------------------
+const PLACEHOLDER_MONTHLY_PRICE_KOBO = 500000; // PLACEHOLDER: ₦5,000 per month.
+const PLACEHOLDER_MONTHLY_SLOTS = 5; // PLACEHOLDER: listings at once.
+const MONTHLY_PERIOD_DAYS = 30; // A "month" is a fixed 30 days (Terms say "month" without defining it).
+
+// ---- Paid annual -----------------------------------------------------------------------------
+// PLACEHOLDER RATIO, to be confirmed by the client: 10 months' price for 12 months.
+const PLACEHOLDER_ANNUAL_MONTHS_CHARGED = 10;
+const PLACEHOLDER_ANNUAL_PRICE_KOBO = PLACEHOLDER_ANNUAL_MONTHS_CHARGED * PLACEHOLDER_MONTHLY_PRICE_KOBO;
+const ANNUAL_PERIOD_DAYS = 365;
+
+// ---- Cancellation (Terms 5.5) ----------------------------------------------------------------
+const CANCELLATION_WINDOW_DAYS = 3;
+const PLACEHOLDER_CANCELLATION_FEE_KOBO = 50000; // PLACEHOLDER: flat ₦500 "cancellation admin fee".
+
+// ---- Listing allowance (Terms 5.1) -----------------------------------------------------------
+// A listing uses up one slot for this many days from the day it was created.
+const ALLOWANCE_WINDOW_DAYS = 28;
+
+// Paystack will not charge less than this (₦50). An upgrade whose pro-rated difference comes out
+// below it is rounded UP to it.
+const MIN_CHARGE_KOBO = 5000;
+
+const CONTACT_EMAIL = "admin@next-homeservices.com";
+
+// `rank` orders the paid plans for upgrade/downgrade. `cancellable: false` is Terms 5.9.
 const PLANS = {
-  placeholder_upgrade: {
-    label: "Placeholder upgrade (not a real plan)",
-    amountKobo: PLACEHOLDER_UPGRADE_PRICE_KOBO,
+  monthly: {
+    key: "monthly",
+    label: "Monthly",
+    amountKobo: PLACEHOLDER_MONTHLY_PRICE_KOBO,
     currency: "NGN",
-    periodDays: PLACEHOLDER_UPGRADE_DAYS,
+    periodDays: MONTHLY_PERIOD_DAYS,
+    slots: PLACEHOLDER_MONTHLY_SLOTS,
+    cancellable: true,
+    rank: 1,
+  },
+  annual: {
+    key: "annual",
+    label: "Annual",
+    amountKobo: PLACEHOLDER_ANNUAL_PRICE_KOBO,
+    currency: "NGN",
+    periodDays: ANNUAL_PERIOD_DAYS,
+    slots: PLACEHOLDER_MONTHLY_SLOTS,
+    cancellable: false,
+    rank: 2,
   },
 };
 
-const DEFAULT_PLAN = "placeholder_upgrade";
+const FREE_PLAN = { key: "free", label: "Free", slots: PLACEHOLDER_FREE_SLOTS, rank: 0 };
+const DEFAULT_PLAN = "monthly";
 
-module.exports = { PLANS, DEFAULT_PLAN, PLACEHOLDER_UPGRADE_PRICE_KOBO, PLACEHOLDER_UPGRADE_DAYS };
+module.exports = {
+  PLANS,
+  FREE_PLAN,
+  DEFAULT_PLAN,
+  PLACEHOLDER_FREE_SLOTS,
+  PLACEHOLDER_MONTHLY_PRICE_KOBO,
+  PLACEHOLDER_MONTHLY_SLOTS,
+  PLACEHOLDER_ANNUAL_PRICE_KOBO,
+  PLACEHOLDER_ANNUAL_MONTHS_CHARGED,
+  PLACEHOLDER_CANCELLATION_FEE_KOBO,
+  CANCELLATION_WINDOW_DAYS,
+  ALLOWANCE_WINDOW_DAYS,
+  MIN_CHARGE_KOBO,
+  CONTACT_EMAIL,
+};

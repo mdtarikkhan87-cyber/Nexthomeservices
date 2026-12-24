@@ -68,9 +68,9 @@ export function LiveUpdates() {
     } else if (e.state === "role_added" && !e.hasDocument) {
       notify({ role, kind: "account", title: "Documents not approved", body: `Your ${label} documents weren't approved. Please upload them again.`, href: "/account", status: "rejected" });
     } else if (role === "landlord" && e.subscriptionState === "active") {
-      notify({ role, kind: "subscription", title: "Subscription activated", body: "Your landlord subscription is active — you can publish listings.", href: "/dashboard/subscription", status: "success" });
+      notify({ role, kind: "subscription", title: "Subscription activated", body: "Your landlord plan is active — you can post more listings.", href: "/dashboard/subscription", status: "success" });
     } else if (role === "landlord" && e.subscriptionState === "inactive") {
-      notify({ role, kind: "subscription", title: "Subscription deactivated", body: "Your landlord subscription is no longer active.", href: "/dashboard/subscription", status: "pending" });
+      notify({ role, kind: "subscription", title: "Plan ended", body: "Your paid landlord plan is no longer active. You’re on the free plan.", href: "/dashboard/subscription", status: "pending" });
     }
   });
 

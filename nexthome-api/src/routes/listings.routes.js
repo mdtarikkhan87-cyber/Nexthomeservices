@@ -6,6 +6,8 @@ const prisma = require("../lib/prisma");
 const { toListItem } = require("../lib/listing-view");
 const { ACTOR, getSaverIds, publishListingChange, publishListingRemoved, publishAdminQueueChange } = require("../lib/realtime");
 const { deriveListingTitle } = require("../lib/listing-title");
+const { getListingAllowance } = require("../lib/listing-allowance");
+const { settleExpiredSubscriptions } = require("../lib/subscription-settle");
 const { authenticate, requireRole, requireVerifiedRole } = require("../middleware/auth.middleware");
 
 const router = express.Router();
@@ -170,10 +172,25 @@ router.post(
       };
     }
 
-    const listing = await prisma.listing.create({
-      data,
-      include: { shared: { include: { rooms: true } } },
+    // The listing allowance (Terms 4.2, 5.1): the plan's slots, less the listings created in the
+    // rolling 28 days. Counted and created under one per-user lock, so two requests sent at once
+    // cannot both take the last slot.
+    await settleExpiredSubscriptions({ userId: req.user.sub });
+    const created = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"listing-slots:" + req.user.sub}))`;
+      const allowance = await getListingAllowance(req.user.sub, { db: tx });
+      if (allowance.remaining <= 0) return { blocked: allowance };
+      return { listing: await tx.listing.create({ data, include: { shared: { include: { rooms: true } } } }) };
     });
+    if (created.blocked) {
+      const a = created.blocked;
+      return res.status(403).json({
+        code: "LISTING_ALLOWANCE_REACHED",
+        message: `You have used all ${a.slots} of your listing slot${a.slots === 1 ? "" : "s"} for the last ${a.windowDays} days. A slot frees up ${a.windowDays} days after its listing was posted, or you can upgrade your plan.`,
+        allowance: a,
+      });
+    }
+    const { listing } = created;
 
     // Committed. Owner's other tabs see the new listing; admins' review queue refreshes.
     await publishListingChange(listing, ACTOR.SELF);
