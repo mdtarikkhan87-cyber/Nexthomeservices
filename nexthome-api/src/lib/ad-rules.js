@@ -89,14 +89,13 @@ function hasPersistentlyLowResponse(summary = NO_ENQUIRIES) {
   return summary.counted >= EXCLUDE_MIN_COUNTED && summary.answered / summary.counted < EXCLUDE_BELOW_RATE;
 }
 
-/** What the public sees next to an ad or profile. Never exposes counts of private conversations beyond the total. */
+/** What the public sees next to an ad or profile: a percentage and a typical reply time, nothing about volume. */
 function publicResponse(summary = NO_ENQUIRIES) {
   const rated = summary.counted >= RESPONSE_MIN_PUBLIC && summary.rate !== null;
   return {
     rated,
     ratePercent: rated ? Math.round(summary.rate * 100) : null,
     typicalReplyHours: rated && summary.typicalReplyHours !== null ? Math.round(summary.typicalReplyHours * 10) / 10 : null,
-    enquiries: rated ? summary.counted : null,
     windowDays: RESPONSE_WINDOW_DAYS,
   };
 }
