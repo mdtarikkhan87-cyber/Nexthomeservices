@@ -205,6 +205,7 @@ model User {
   complaints    ComplaintTicket[]
   feedback      Feedback[]
   payments      Payment[]
+  subscription  Subscription?
   otpCodes      OtpCode[]
   emailVerificationTokens EmailVerificationToken[]
   passwordResetTokens     PasswordResetToken[]
@@ -572,12 +573,45 @@ model Payment {
   amount        Int
   currency      String
   status        PaymentStatus @default(pending)
-  purpose       String        // e.g. "landlord_subscription", "advertisement"
-  externalRef   String?       // Stripe/Paystack payment intent or charge id
+  purpose       String        // the plan key in src/lib/payment-plans.js, e.g. "placeholder_upgrade"
+  externalRef   String?       // Stripe/Paystack payment intent or charge id (Paystack: its numeric transaction id, set on success)
+  /// OUR unique reference, sent to Paystack when the payment is started and echoed back in its
+  /// webhooks. The dedupe key: one row per reference, and a payment is confirmed at most once.
+  /// Null only for rows that predate Paystack.
+  reference     String?       @unique
+  paidAt        DateTime?     // when Paystack says the money was taken
+  failureReason String?       // why a payment was not accepted (e.g. "amount_mismatch")
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
+  subscriptionLastPaidBy Subscription?
 
+  @@index([userId])
   @@map("payments")
+}
+
+enum SubscriptionStatus {
+  active
+  expired
+}
+
+/// A user's paid access (placeholder: one plan, no tiers yet). No row means "none". The
+/// stored status is only ever set to active by a CONFIRMED payment; whether it has run out is
+/// read from currentPeriodEnd (see lib/payments.js effectiveSubscription), so nothing has to
+/// flip it when time passes.
+model Subscription {
+  id                 String             @id @default(cuid())
+  userId             String             @unique
+  user               User               @relation(fields: [userId], references: [id])
+  status             SubscriptionStatus @default(active)
+  currentPeriodStart DateTime
+  currentPeriodEnd   DateTime
+  /// The confirmed payment that last started or extended it.
+  lastPaymentId      String?            @unique
+  lastPayment        Payment?           @relation(fields: [lastPaymentId], references: [id], onDelete: SetNull)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  @@map("subscriptions")
 }
 
 // ---------------------------------------------------------------------------

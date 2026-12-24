@@ -83,4 +83,11 @@ const authWriteLimiter = limiter({
   message: "Too many requests. Please try again later.",
 });
 
-module.exports = { globalLimiter, loginLimiter, deleteAccountLimiter, otpSendLimiter, otpVerifyLimiter, authWriteLimiter };
+// Starting a payment calls Paystack and writes a row each time; checking one may call it too.
+const paymentsLimiter = limiter({
+  windowMs: 15 * MINUTE,
+  limit: 60,
+  message: "Too many payment requests. Please try again shortly.",
+});
+
+module.exports = { globalLimiter, loginLimiter, deleteAccountLimiter, otpSendLimiter, otpVerifyLimiter, authWriteLimiter, paymentsLimiter };

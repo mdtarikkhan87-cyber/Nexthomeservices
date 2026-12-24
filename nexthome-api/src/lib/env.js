@@ -43,6 +43,22 @@ function assertEnv(env = process.env) {
     problems.push("TWILIO_VERIFY_SERVICE_SID must look like VA followed by 32 hex characters (a Verify Service, not the Account SID).");
   }
 
+  // Paystack is optional (payments answer 503 without it), but a half-pasted key is a mistake
+  // worth catching at boot. Test keys are sk_test_/pk_test_, live ones sk_live_/pk_live_, and
+  // the two must agree: a live secret with a test public key would never open a checkout.
+  if (!missing("PAYSTACK_SECRET_KEY") && !/^sk_(test|live)_[A-Za-z0-9]+$/.test(env.PAYSTACK_SECRET_KEY.trim())) {
+    problems.push("PAYSTACK_SECRET_KEY must look like sk_test_... or sk_live_... (no spaces or quotes).");
+  }
+  if (!missing("PAYSTACK_PUBLIC_KEY") && !/^pk_(test|live)_[A-Za-z0-9]+$/.test(env.PAYSTACK_PUBLIC_KEY.trim())) {
+    problems.push("PAYSTACK_PUBLIC_KEY must look like pk_test_... or pk_live_... (no spaces or quotes).");
+  }
+  if (!missing("PAYSTACK_SECRET_KEY") && !missing("PAYSTACK_PUBLIC_KEY")) {
+    const mode = (k) => k.trim().split("_")[1];
+    if (mode(env.PAYSTACK_SECRET_KEY) !== mode(env.PAYSTACK_PUBLIC_KEY)) {
+      problems.push("PAYSTACK_SECRET_KEY and PAYSTACK_PUBLIC_KEY are from different modes (one test, one live).");
+    }
+  }
+
   if (isProd) {
     if (!missing("JWT_ACCESS_SECRET") && env.JWT_ACCESS_SECRET.length < 32) {
       problems.push("JWT_ACCESS_SECRET must be at least 32 characters in production.");
