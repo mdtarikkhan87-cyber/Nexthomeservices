@@ -264,8 +264,8 @@ function LandlordOverview({ name, subscription, verified }: { name?: string; sub
         key: "sub",
         tone: "pending",
         icon: <IconCreditCard className="h-[18px] w-[18px]" />,
-        title: "Subscribe to publish listings",
-        meta: "Publishing needs a subscription. There is no free tier.",
+        title: "Want to post more than one listing?",
+        meta: "The free plan allows 1 listing every 28 days. A paid plan allows more.",
         cta: "View plans",
         href: "/dashboard/subscription",
       });
@@ -417,20 +417,20 @@ function LandlordOverview({ name, subscription, verified }: { name?: string; sub
                   Subscription
                 </h2>
                 <p className="text-xl font-bold leading-7 text-[var(--color-text-primary)]">
-                  {subscription === "active" ? "Publishing is on" : subscription === "pending_confirmation" ? "Awaiting confirmation" : verified ? "Subscription needed" : "Not available yet"}
+                  {subscription === "active" ? "Paid plan" : subscription === "pending_confirmation" ? "Awaiting confirmation" : verified ? "Free plan" : "Not available yet"}
                 </p>
               </div>
               {subscription === "active" ? <StatusBadge kind="live" label="Active" dense /> : subscription === "pending_confirmation" ? <StatusBadge kind="pending" dense /> : null}
             </div>
             <p className="text-[13px] leading-5 text-[var(--color-text-secondary)]">
               {subscription === "active"
-                ? "You can publish listings."
+                ? "You can post more listings than the free plan allows."
                 : verified
-                  ? "Publishing needs a subscription."
-                  : "Your account must be verified before you can subscribe."}
+                  ? "You can post 1 listing every 28 days. Upgrade to post more."
+                  : "Your account must be verified before you can publish."}
             </p>
             <PrimaryLink href="/dashboard/subscription" block>
-              {subscription === "active" ? "Manage subscription" : "View plans"}
+              {subscription === "active" ? "Manage your plan" : "Upgrade"}
             </PrimaryLink>
           </Card>
           <NotificationsCard />
