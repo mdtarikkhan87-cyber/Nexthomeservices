@@ -10,6 +10,7 @@ import { unavailableLabel } from "@/lib/shared-property";
 import { IconCheck, IconLock, IconMessageCircle, IconStar } from "@/components/ui/icons";
 import { ListingTeaser } from "@/lib/types";
 import { formatLocation } from "@/lib/nigeria-locations";
+import { BoldPill, PostedLabel, ResponseRateLine } from "@/components/property/AdSignals";
 
 // ---------------------------------------------------------------------------
 // The anonymous view of a property detail page (Website Revision Spec §3B).
@@ -160,10 +161,14 @@ export function ListingRegistrationWall({ teaser }: { teaser: ListingTeaser }) {
             )}
           </div>
 
+          {listing.isBold && <BoldPill className="mt-2.5" />}
           <h1 className="mt-2.5 text-2xl font-bold text-[var(--color-text-primary)]">{listing.title}</h1>
           <p className="u-ui mt-1.5 text-[var(--color-text-secondary)]">
             {formatLocation(listing.state, listing.lga)} · {listing.bedrooms} bedroom{listing.bedrooms !== 1 ? "s" : ""} ·{" "}
             {listing.viewCount} views
+          </p>
+          <p className="u-ui mt-1 text-sm">
+            <PostedLabel createdAt={listing.createdAt} /> · <ResponseRateLine response={listing.landlordResponse} />
           </p>
 
           <div className="mt-8 flex flex-col gap-8">

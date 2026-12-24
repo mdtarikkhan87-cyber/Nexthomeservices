@@ -64,8 +64,32 @@ const PLANS = {
 const FREE_PLAN = { key: "free", label: "Free", slots: PLACEHOLDER_FREE_SLOTS, rank: 0 };
 const DEFAULT_PLAN = "monthly";
 
+// ---- Add-ons: bought per ad, on top of a plan (Terms 4.3) -------------------------------------
+// A Bold Ad is highlighted and listed above ordinary ads on the same results page. It is a
+// SEPARATE purchase from the subscription: it does not start, extend, or change a plan, and
+// it needs an account whose plan is currently active (4.3: "members who have paid to upgrade").
+// Buying it again while it runs adds another period on the end.
+// PLACEHOLDERS, not the client's numbers:
+const PLACEHOLDER_BOLD_PRICE_KOBO = 100000; // ₦1,000 flat per ad per period.
+const PLACEHOLDER_BOLD_DAYS = 28; // Matches the listing-allowance window.
+const ADDONS = {
+  bold: {
+    key: "bold",
+    label: "Bold Ad",
+    amountKobo: PLACEHOLDER_BOLD_PRICE_KOBO,
+    currency: "NGN",
+    periodDays: PLACEHOLDER_BOLD_DAYS,
+    // The Terms do not say whether add-ons are refundable. Treated as NOT refundable once applied
+    // (flagged for the client); a purchase that cannot be applied is refunded in full.
+    refundable: false,
+  },
+};
+
 module.exports = {
   PLANS,
+  ADDONS,
+  PLACEHOLDER_BOLD_PRICE_KOBO,
+  PLACEHOLDER_BOLD_DAYS,
   FREE_PLAN,
   DEFAULT_PLAN,
   PLACEHOLDER_FREE_SLOTS,

@@ -8,6 +8,8 @@ const { ACTOR, getSaverIds, publishListingChange, publishListingRemoved, publish
 const { deriveListingTitle } = require("../lib/listing-title");
 const { getListingAllowance } = require("../lib/listing-allowance");
 const { settleExpiredSubscriptions } = require("../lib/subscription-settle");
+const { getAdvertiserStats } = require("../lib/response-rate");
+const { rankListings, publicResponse, renewStatus, hasPersistentlyLowResponse, isBold, isExemptFromExclusion, RESPONSE_WINDOW_DAYS, RESPONSE_GRACE_HOURS, EXCLUDE_MIN_COUNTED, EXCLUDE_BELOW_RATE, RENEW_COOLDOWN_HOURS } = require("../lib/ad-rules");
 const { authenticate, requireRole, requireVerifiedRole } = require("../middleware/auth.middleware");
 
 const router = express.Router();
@@ -243,15 +245,23 @@ router.get(
       }),
     };
 
-    const [listings, total] = await Promise.all([
-      prisma.listing.findMany({
-        where,
-        skip: (page - 1) * limit,
-        take: limit,
-        orderBy: { createdAt: "desc" },
-      }).then((rows) => rows.map(toListItem)),
-      prisma.listing.count({ where }),
-    ]);
+    // RANKING AND HIDING (Terms 4.3, 4.8, 4.12; rules in lib/ad-rules.js). Only the few columns the
+    // ranking reads are loaded for every match; the full rows are loaded for just the page asked for.
+    const now = new Date();
+    const candidates = await prisma.listing.findMany({
+      where,
+      select: { id: true, landlordId: true, createdAt: true, renewedAt: true, boldUntil: true },
+    });
+    const stats = await getAdvertiserStats([...new Set(candidates.map((c) => c.landlordId))], { now });
+    const { ranked } = rankListings(candidates, stats, now);
+    const total = ranked.length;
+    const pageIds = ranked.slice((page - 1) * limit, page * limit).map((r) => r.id);
+    const rows = pageIds.length ? await prisma.listing.findMany({ where: { id: { in: pageIds } } }) : [];
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const listings = pageIds
+      .map((id) => byId.get(id))
+      .filter(Boolean)
+      .map((row) => ({ ...toListItem(row), landlordResponse: publicResponse(stats.get(row.landlordId)) }));
 
     res.json({
       listings,
@@ -272,7 +282,34 @@ router.get("/mine", authenticate, requireRole("landlord"), async (req, res) => {
     include: { shared: { include: { rooms: true } } },
     orderBy: { createdAt: "desc" },
   });
-  res.json(listings.map(toListItem));
+  const now = new Date();
+  res.json(listings.map((l) => ({ ...toListItem(l), boldUntil: l.boldUntil, nextRenewAt: renewStatus(l, now).nextRenewAt })));
+});
+
+// -----------------------------------------------------------------------
+// GET /listings/mine/response-rate — the signed-in advertiser's OWN response record and whether
+// it is currently hiding their ads from search (Terms 4.8), with enough to act on it. Declared
+// before GET /listings/:id so "mine" is not read as an id.
+// -----------------------------------------------------------------------
+router.get("/mine/response-rate", authenticate, requireRole("landlord"), async (req, res) => {
+  const now = new Date();
+  const stats = (await getAdvertiserStats([req.user.sub], { now })).get(req.user.sub);
+  const summary = stats ?? { counted: 0, answered: 0, waiting: 0, rate: null, typicalReplyHours: null };
+  const low = hasPersistentlyLowResponse(summary);
+  const live = await prisma.listing.findMany({ where: { landlordId: req.user.sub, status: "live", isPublished: true, availability: "available" }, select: { id: true, boldUntil: true } });
+  const hidden = low ? live.filter((l) => !isExemptFromExclusion(l, now)) : [];
+  res.json({
+    ...publicResponse(summary),
+    // The private detail only the owner sees:
+    counted: summary.counted,
+    answered: summary.answered,
+    waiting: summary.waiting,
+    ratePercentExact: summary.rate === null ? null : Math.round(summary.rate * 100),
+    hidden: hidden.length > 0,
+    hiddenListingCount: hidden.length,
+    exemptListingCount: low ? live.length - hidden.length : 0,
+    rules: { windowDays: RESPONSE_WINDOW_DAYS, graceHours: RESPONSE_GRACE_HOURS, hideAfterEnquiries: EXCLUDE_MIN_COUNTED, hideBelowPercent: Math.round(EXCLUDE_BELOW_RATE * 100) },
+  });
 });
 
 // -----------------------------------------------------------------------
@@ -320,10 +357,16 @@ router.get(
       return res.status(404).json({ message: "Listing not found." });
     }
 
+    // Response rate is public (Terms 4.8), so it rides on every view of the listing, redacted or not.
+    const stats = (await getAdvertiserStats([listing.landlordId])).get(listing.landlordId);
+    const extras = { isBold: isBold(listing, new Date()), landlordResponse: publicResponse(stats) };
+    if (isOwner) extras.nextRenewAt = renewStatus(listing, new Date()).nextRenewAt;
+    else delete listing.boldUntil; // only the owner sees when the paid period ends
+
     if (listing.status === "live" && !req.user) {
-      return res.json(redactForAnonymous(listing));
+      return res.json({ ...redactForAnonymous(listing), ...extras });
     }
-    res.json(listing);
+    res.json({ ...listing, ...extras });
   },
 );
 
@@ -412,6 +455,55 @@ router.patch(
     if (sendBackToReview) publishAdminQueueChange("listing"); // it is in the review queue again
 
     res.json(updated);
+  },
+);
+
+// -----------------------------------------------------------------------
+// POST /listings/:id/renew — repost the ad to the top of the new listings (Terms 4.12).
+// Sets renewedAt only. createdAt is never touched, so the ad keeps its real
+// "Posted X days ago" and does NOT become "New Today"; the ranking uses the later of
+// the two (lib/ad-rules.js). Free, takes no listing slot, and limited to once per
+// RENEW_COOLDOWN_HOURS so it cannot be used to sit on top permanently.
+// -----------------------------------------------------------------------
+router.post(
+  "/:id/renew",
+  authenticate,
+  requireRole("landlord"),
+  requireVerifiedRole("landlord"),
+  [param("id").isString()],
+  async (req, res) => {
+    if (!checkValidation(req, res)) return;
+
+    const existing = await prisma.listing.findUnique({ where: { id: req.params.id } });
+    if (!existing) return res.status(404).json({ message: "Listing not found." });
+    if (existing.landlordId !== req.user.sub) return res.status(403).json({ message: "You don't own this listing." });
+    if (existing.status !== "live" || !existing.isPublished || existing.availability !== "available") {
+      return res.status(409).json({ code: "NOT_RENEWABLE", message: "Only a live, published ad that is still available can be renewed." });
+    }
+
+    const now = new Date();
+    const { allowed, nextRenewAt } = renewStatus(existing, now);
+    if (!allowed) {
+      return res.status(429).json({ code: "RENEW_COOLDOWN", message: "This ad was renewed or posted very recently. You can renew it again later.", nextRenewAt });
+    }
+    // Conditional write: two simultaneous taps renew once, not twice.
+    const cutoff = new Date(now.getTime() - RENEW_COOLDOWN_HOURS * 60 * 60 * 1000);
+    const result = await prisma.listing.updateMany({
+      where: {
+        id: existing.id,
+        status: "live",
+        createdAt: { lte: cutoff },
+        OR: [{ renewedAt: null }, { renewedAt: { lte: cutoff } }],
+      },
+      data: { renewedAt: now },
+    });
+    if (result.count === 0) {
+      return res.status(429).json({ code: "RENEW_COOLDOWN", message: "This ad was renewed or posted very recently. You can renew it again later.", nextRenewAt: renewStatus({ ...existing, renewedAt: now }, now).nextRenewAt });
+    }
+
+    const updated = await prisma.listing.findUnique({ where: { id: existing.id } });
+    await publishListingChange(updated, ACTOR.SELF);
+    res.json({ ...toListItem(updated), boldUntil: updated.boldUntil, nextRenewAt: renewStatus(updated, now).nextRenewAt });
   },
 );
 

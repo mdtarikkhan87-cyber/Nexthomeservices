@@ -142,6 +142,14 @@ export interface ListingTeaser {
   /** A COUNT, never the URLs — "3 more photos" is a fact about the listing;
       the photos themselves are part of what registration unlocks. */
   galleryCount: number;
+  /**
+   * WIDENED, 25 Dec 2026 (Terms 4.3, 4.8, 4.12) — the same class of fact the public CARD already
+   * shows, so the page the card links to must not disagree with it: whether it is a Bold Ad, the
+   * day it was first posted, and the advertiser's public response rate. None of it is private.
+   */
+  isBold?: boolean;
+  createdAt?: string;
+  landlordResponse?: LandlordResponse;
 }
 export type RentDuration = "short-term" | "long-term";
 
@@ -214,6 +222,16 @@ export const AMENITY_LABELS: Record<Amenity, string> = {
 // the existing rent/sale vocabulary rather than inventing new terms.
 export type TenantBuyerContext = ListingType;
 
+/** How reliably an advertiser answers enquiries (Terms 4.8). Worked out by the server over a rolling
+    window; a new advertiser has no percentage yet (`rated: false`). */
+export interface LandlordResponse {
+  rated: boolean;
+  ratePercent: number | null;
+  /** Typical (median) time to a first reply, in hours. */
+  typicalReplyHours: number | null;
+  windowDays: number;
+}
+
 export interface PropertyListing {
   id: string;
   /** The landlord who owns this listing — who a Ratings block on the
@@ -247,8 +265,19 @@ export interface PropertyListing {
   galleryCount?: number;
   verified: boolean;
   status: ContentItemState;
-  /** When the listing was created (ISO date). Drives the "New listings only" filter. */
+  /** When the listing was first posted (ISO date). Drives "New Today" / "Posted N days ago" and the
+      "New listings only" filter. Renewing never changes it (Terms 4.12). */
   createdAt?: string;
+  /** Bold Ad (Terms 4.3): highlighted, and listed above ordinary ads on the same page. */
+  isBold?: boolean;
+  /** Last Renew (Terms 4.12). Moves the ad up the results; does not affect `createdAt`. */
+  renewedAt?: string;
+  /** Owner only: when the Bold period ends. */
+  boldUntil?: string;
+  /** Owner only: the earliest the ad can be renewed again. */
+  nextRenewAt?: string;
+  /** The advertiser's public response rate. */
+  landlordResponse?: LandlordResponse;
   /** Absent means "available". */
   availability?: ListingAvailability;
   /** Owner-controlled visibility. Absent means published; `false` hides the

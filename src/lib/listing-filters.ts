@@ -41,7 +41,9 @@ export function isPropertyGroup(v: string): v is PropertyGroup {
 /** "New listings only" means created within this many days. */
 export const NEW_LISTING_DAYS = 14;
 
-export type SortKey = "recent" | "price-asc" | "price-desc" | "views";
+/** "recommended" keeps the order the server returns: Bold Ads first, then newest-and-most-responsive
+    first (Terms 4.3, 4.8, 4.12). Every other key is an explicit re-sort chosen by the visitor. */
+export type SortKey = "recommended" | "recent" | "price-asc" | "price-desc" | "views";
 
 /**
  * Human-readable label for ANY "min-max" price string, including ranges that
@@ -98,10 +100,11 @@ export const EMPTY_FILTERS: ListingFilters = {
   amenities: [],
   verifiedOnly: false,
   listingType: "",
-  sort: "recent",
+  sort: "recommended",
 };
 
 export const SORT_LABELS: Record<SortKey, string> = {
+  recommended: "Recommended",
   recent: "Most recent",
   "price-asc": "Price: low to high",
   "price-desc": "Price: high to low",
@@ -146,7 +149,7 @@ export function filtersFromParams(params: URLSearchParams): ListingFilters {
     amenities,
     verifiedOnly: params.get("verified") === "1",
     listingType: params.get("listed") === "new" ? "new" : "",
-    sort: sort && sort in SORT_LABELS ? (sort as SortKey) : "recent",
+    sort: sort && sort in SORT_LABELS ? (sort as SortKey) : "recommended",
   };
 }
 
@@ -163,7 +166,7 @@ export function filtersToParams(f: ListingFilters): URLSearchParams {
   if (f.amenities.length) p.set("amenities", f.amenities.join(","));
   if (f.verifiedOnly) p.set("verified", "1");
   if (f.listingType) p.set("listed", f.listingType);
-  if (f.sort !== "recent") p.set("sort", f.sort);
+  if (f.sort !== "recommended") p.set("sort", f.sort);
   return p;
 }
 
@@ -238,8 +241,11 @@ export function sortListings(listings: PropertyListing[], sort: SortKey) {
       return out.sort((a, b) => b.price - a.price);
     case "views":
       return out.sort((a, b) => b.viewCount - a.viewCount);
+    case "recent":
+      // By the day it was first posted. A renewed ad (Terms 4.12) keeps its real date here.
+      return out.sort((a, b) => Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? ""));
     default:
-      return out; // catalog order — the closest thing to "most recent" we have
+      return out; // "recommended": the server's ranked order
   }
 }
 

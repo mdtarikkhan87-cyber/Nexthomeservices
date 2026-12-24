@@ -3,10 +3,10 @@ const crypto = require("crypto");
 const prisma = require("./prisma");
 const paystack = require("./paystack");
 const billing = require("./billing");
-const { PLANS, FREE_PLAN, PLACEHOLDER_CANCELLATION_FEE_KOBO, CANCELLATION_WINDOW_DAYS, CONTACT_EMAIL } = require("./payment-plans");
+const { PLANS, ADDONS, FREE_PLAN, PLACEHOLDER_CANCELLATION_FEE_KOBO, CANCELLATION_WINDOW_DAYS, CONTACT_EMAIL } = require("./payment-plans");
 const { getListingAllowance } = require("./listing-allowance");
 const { settleExpiredSubscriptions } = require("./subscription-settle");
-const { publishRoleChange, ACTOR } = require("./realtime");
+const { publishRoleChange, publishListingChange, ACTOR } = require("./realtime");
 const { sendEmail } = require("./email");
 
 // PAYMENT RECORDS ARE THE SOURCE OF TRUTH for "did this user actually pay". A payment becomes
@@ -47,6 +47,38 @@ async function createPendingPayment({ userId, planKey, now = new Date() }) {
     },
   });
   return { ok: true, payment, quote };
+}
+
+// ---------------------------------------------------------------------------------------------
+// ADD-ONS (a Bold Ad). Bought per listing, separate from the subscription: a confirmed add-on
+// payment only ever changes that listing's `boldUntil`, never the Subscription or the access flag.
+// ---------------------------------------------------------------------------------------------
+
+// Why an add-on can't be bought or applied right now, or null when it can. Used both when the
+// checkout starts and again when the payment confirms (things change in between).
+function addonProblem({ role, listing, userId }) {
+  if (!role || role.subscriptionState !== "active") return { code: "needs_paid_plan", message: "Bold Ads are for members on an active paid plan. Upgrade your plan first." };
+  if (!listing || listing.landlordId !== userId) return { code: "listing_not_found", message: "That listing wasn't found on your account." };
+  if (listing.status !== "live" || !listing.isPublished || listing.availability !== "available")
+    return { code: "listing_not_live", message: "Only a live, published ad that is still available can be made Bold." };
+  return null;
+}
+
+/** Starts an add-on checkout. Returns { ok: true, payment } or { ok: false, code, message }. */
+async function createPendingAddonPayment({ userId, addonKey, listingId, now = new Date() }) {
+  const addon = ADDONS[addonKey];
+  if (!addon) return { ok: false, code: "unknown_addon", message: "Unknown add-on." };
+  await settleExpiredSubscriptions({ userId, now });
+  const [role, listing] = await Promise.all([
+    prisma.userRole.findUnique({ where: { userId_role: { userId, role: "landlord" } }, select: { subscriptionState: true } }),
+    prisma.listing.findUnique({ where: { id: String(listingId) } }),
+  ]);
+  const problem = addonProblem({ role, listing, userId });
+  if (problem) return { ok: false, ...problem };
+  const payment = await prisma.payment.create({
+    data: { userId, method: "paystack", amount: addon.amountKobo, currency: addon.currency, purpose: addonKey, status: "pending", reference: newReference(), intent: "addon", listingId: listing.id },
+  });
+  return { ok: true, payment, addon };
 }
 
 // none / active / expired / cancelled, from the row and the clock.
@@ -117,7 +149,7 @@ async function applyTransaction(data, { now = new Date() } = {}) {
     console.error(`[payments] Paystack reported a success for ${payment.reference} that doesn't match the amount we asked for. Not confirmed; needs a look.`);
     return { outcome: "mismatch" };
   }
-  if (!PLANS[payment.purpose]) {
+  if (!(payment.intent === "addon" ? ADDONS[payment.purpose] : PLANS[payment.purpose])) {
     // A plan that no longer exists in the table: don't guess how much access it bought.
     await prisma.payment.updateMany({ where: { id: payment.id, status: { not: "confirmed" } }, data: { status: "failed", failureReason: "unknown_plan" } });
     console.error(`[payments] ${payment.reference} was paid for a plan that no longer exists. Not confirmed; needs a look.`);
@@ -135,6 +167,24 @@ async function applyTransaction(data, { now = new Date() } = {}) {
 
     // Serialise subscription changes per user (two different payments for one person).
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${payment.userId} FOR UPDATE`;
+
+    // An add-on touches only its listing. Same per-user lock, so two Bold payments for one ad
+    // stack one after the other instead of overwriting each other.
+    if (payment.intent === "addon") {
+      const [role, listing] = await Promise.all([
+        tx.userRole.findUnique({ where: { userId_role: { userId: payment.userId, role: "landlord" } }, select: { subscriptionState: true } }),
+        payment.listingId ? tx.listing.findUnique({ where: { id: payment.listingId } }) : null,
+      ]);
+      if (addonProblem({ role, listing, userId: payment.userId })) {
+        const refund = await tx.refund.create({ data: { paymentId: payment.id, userId: payment.userId, amountKobo: payment.amount, reason: "stale_addon", status: "pending" } });
+        return { kind: "stale", refundId: refund.id };
+      }
+      const from = listing.boldUntil && listing.boldUntil.getTime() > now.getTime() ? listing.boldUntil : now;
+      const boldUntil = new Date(from.getTime() + ADDONS[payment.purpose].periodDays * billing.DAY_MS);
+      const updated = await tx.listing.update({ where: { id: listing.id }, data: { boldUntil } });
+      return { kind: "addon", listing: updated, boldUntil };
+    }
+
     const current = await tx.subscription.findUnique({ where: { userId: payment.userId } });
 
     const stale = staleReason(payment, current, now);
@@ -162,6 +212,11 @@ async function applyTransaction(data, { now = new Date() } = {}) {
     return { outcome: "refunded-stale" };
   }
   console.log(`[payments] confirmed ${payment.reference}`);
+  if (result.kind === "addon") {
+    await publishListingChange(result.listing, ACTOR.SELF).catch((err) => console.error("[payments] listing update broadcast failed:", err?.message || err));
+    sendAddonConfirmation(payment, result.listing, result.boldUntil).catch((err) => console.error("[payments] confirmation email failed:", err?.message || err));
+    return { outcome: "confirmed" };
+  }
   if (result.role) publishRoleChange(payment.userId, result.role, ACTOR.SELF);
   sendPurchaseConfirmation(payment, result.next).catch((err) => console.error("[payments] confirmation email failed:", err?.message || err));
   return { outcome: "confirmed" };
@@ -174,13 +229,27 @@ async function sendPurchaseConfirmation(payment, next) {
   if (!user) return;
   const plan = PLANS[payment.purpose];
   const naira = (k) => `₦${(k / 100).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const manage = `${process.env.FRONTEND_URL || ""}/dashboard/subscription#manage`;
   const cancel = plan.cancellable
     ? `You can cancel within ${CANCELLATION_WINDOW_DAYS} days of this email from Subscription in your account; the refund depends on how long you have had the plan, less an admin fee (Terms 5.5).`
     : "Annual plans can't be cancelled or downgraded (Terms 5.9).";
   await sendEmail({
     to: user.email,
     subject: `Your ${plan.label} plan is active`,
-    html: `<p>Hi ${user.name},</p><p>Thank you. We received ${naira(payment.amount)} and your <strong>${plan.label}</strong> plan is now active until <strong>${next.currentPeriodEnd.toDateString()}</strong>. It does not renew automatically.</p><p>${cancel}</p><p>Questions: ${CONTACT_EMAIL}</p>`,
+    html: `<p>Hi ${user.name},</p><p>Thank you. We received ${naira(payment.amount)} and your <strong>${plan.label}</strong> plan is now active until <strong>${next.currentPeriodEnd.toDateString()}</strong>. It does not renew automatically.</p><p>${cancel}</p><p>Manage your plan, cancel, or follow a refund: <a href="${manage}">${manage}</a></p><p>Questions: ${CONTACT_EMAIL}</p>`,
+  });
+}
+
+async function sendAddonConfirmation(payment, listing, boldUntil) {
+  const user = await prisma.user.findUnique({ where: { id: payment.userId }, select: { email: true, name: true } });
+  if (!user) return;
+  const addon = ADDONS[payment.purpose];
+  const naira = (k) => `₦${(k / 100).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const link = `${process.env.FRONTEND_URL || ""}/dashboard/subscription#manage`;
+  await sendEmail({
+    to: user.email,
+    subject: `Your ${addon.label} is live`,
+    html: `<p>Hi ${user.name},</p><p>Thank you. We received ${naira(payment.amount)} and your ad <strong>${listing.title}</strong> is now a <strong>${addon.label}</strong> until <strong>${boldUntil.toDateString()}</strong>. It is highlighted and listed above ordinary ads on the same page. Add-ons are not refundable once applied.</p><p>Your plan and billing: <a href="${link}">${link}</a></p><p>Questions: ${CONTACT_EMAIL}</p>`,
   });
 }
 
@@ -421,6 +490,17 @@ async function getSubscriptionOverview(userId, { now = new Date() } = {}) {
         }
       : null,
     plans,
+    addons: {
+      bold: {
+        label: ADDONS.bold.label,
+        amountKobo: ADDONS.bold.amountKobo,
+        currency: ADDONS.bold.currency,
+        periodDays: ADDONS.bold.periodDays,
+        refundable: ADDONS.bold.refundable,
+        // Needs an active paid plan; the specific listing is checked when it is chosen.
+        available: accessOn,
+      },
+    },
     refunds,
     contactEmail: CONTACT_EMAIL,
   };
@@ -428,6 +508,7 @@ async function getSubscriptionOverview(userId, { now = new Date() } = {}) {
 
 module.exports = {
   createPendingPayment,
+  createPendingAddonPayment,
   applyTransaction,
   applyRefundEvent,
   reconcilePending,

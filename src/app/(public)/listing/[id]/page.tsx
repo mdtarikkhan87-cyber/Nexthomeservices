@@ -48,6 +48,9 @@ export default async function ListingDetailPage({ params }: PageProps<"/listing/
     // (REVISION_LOG.md §15).
     occupancyType: listing.occupancyType,
     galleryCount: listing.galleryUrls?.length ?? 1,
+    isBold: listing.isBold,
+    createdAt: listing.createdAt,
+    landlordResponse: listing.landlordResponse,
   };
 
   return <ListingDetailGate teaser={teaser} />;

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { PropertyCard } from "@/components/property/PropertyCard";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { ResponseRateCard } from "@/components/dashboard/ResponseRateCard";
 import { useListings } from "@/lib/listings-context";
 
 export default function MyListingsPage() {
@@ -23,6 +24,8 @@ export default function MyListingsPage() {
           <Button size="dense">List Your Property</Button>
         </Link>
       </div>
+
+      <ResponseRateCard />
 
       {isLoadingMyListings ? (
         <p className="text-sm text-[var(--color-text-secondary)]">Loading your listings…</p>

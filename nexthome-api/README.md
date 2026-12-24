@@ -323,3 +323,51 @@ hand against production BEFORE the code deploys, after `20261224120000_add_payst
 admin-comped landlords keep `subscriptionExpiresAt = NULL`, so they stay comped, but they are now
 subject to the 5-slot paid allowance. Schedule `scripts/expire-subscriptions.js --execute` (hourly is
 plenty) if you want idle accounts settled without anyone reading them.
+
+## Bold Ads, response rate and Renew (phase 2) — PLACEHOLDER numbers
+
+Implements Terms 4.3 (Bold Ads), 4.8 (response rate) and 4.12 (Renew). Every tunable number is a
+named constant in `src/lib/ad-rules.js` (rules) or `src/lib/payment-plans.js` (price, period), marked
+PLACEHOLDER; none of them is a client decision yet.
+
+**Response rate.** An *enquiry* is a conversation about one of the advertiser's listings in which the
+other person has written. It is *answered* once the advertiser has written anything in it afterwards
+(a late reply counts). Only enquiries from the last 30 days are looked at, an enquiry counts once it
+is answered or 48 hours old, and an enquirer whose account was deleted is ignored. It is worked out
+from the `messages` table on each request (`src/lib/response-rate.js`, metadata only, archived
+messages still count); nothing is stored, so it can't drift.
+
+**Hidden from search.** With 5 or more counted enquiries and fewer than 30% answered, all of that
+advertiser's ads leave `GET /listings`. Direct links still open and the owner still sees them.
+Recovery is automatic: there is no stored flag, so replying to the waiting enquiries (or the ignored
+ones ageing out of the 30 days) brings the ads back at once. A Bold Ad is exempt while it is Bold
+(`BOLD_COUNTS_AS_BOOSTED` in `ad-rules.js`: the one switch that makes Bold and "Boosted" the same
+thing for this rule; set it to `false` to remove the exemption, nothing else depends on it).
+
+**Ranking.** Bold Ads first, then everything else; inside each group by
+`0.5^(days since posted-or-renewed / 14) × (0.4 + 0.6 × responseScore)`. The response score is the
+answered share (a new advertiser starts as if 2 of 2 were answered) scaled down for slow typical
+replies (full marks within 24 h, half at 7 days or more). Response rate therefore ranks Bold ads
+against each other too.
+
+**Bold Ads** are an add-on payment, not a plan: `POST /payments/initialize {"addon":"bold","listingId"}`
+creates a `Payment` with `intent = addon`, `purpose = bold`, `listingId`. Confirming it (webhook or
+verify) sets `Listing.boldUntil` (+28 days, stacking if bought while Bold) and touches nothing on the
+subscription. It needs an active paid plan and a live, published, available listing of the buyer's own.
+A payment that can no longer be applied when it confirms (plan ended, ad deleted) is refunded in
+full (`Refund.reason = stale_addon`). Treated as non-refundable once applied.
+
+**Renew.** `POST /listings/:id/renew` sets `Listing.renewedAt = now`, at most once per 24 hours
+(including the first 24 hours after posting). It never touches `createdAt`, so "Posted N days ago" is
+unchanged and the ad never becomes "New Today". Free; uses no listing slot.
+
+Other endpoints: `GET /listings/mine/response-rate` (the owner's own record and whether it is hiding
+their ads), `GET /payments/:reference` now also returns `listingId` and `refund`. List/detail
+responses carry `isBold`, `renewedAt` and `landlordResponse` (the public rate); only the owner also
+gets `boldUntil` and `nextRenewAt`. `PAYSTACK_CALLBACK_URL` now defaults to
+`FRONTEND_URL/dashboard/subscription/return`.
+
+**Deploying this (order matters).** Migration `20261224191536_phase2_bold_renew_response_rate` is
+purely additive (two nullable `listings` columns, one nullable `payments` column, one index); run it
+by hand against production BEFORE the code deploys. It was rehearsed on a populated database with
+`prisma migrate diff` showing no drift.

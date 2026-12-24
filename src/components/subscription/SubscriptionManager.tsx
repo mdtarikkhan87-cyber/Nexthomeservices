@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/Button";
 import { ConfirmationDialog } from "@/components/ui/ConfirmationDialog";
 import { Loader } from "@/components/ui/Loader";
@@ -11,12 +11,14 @@ import { StatusBanner } from "@/components/ui/StatusBanner";
 import { useAuth } from "@/lib/auth-context";
 import {
   cancelSubscription,
-  fetchPaymentStatus,
   fetchSubscriptionOverview,
   formatDate,
   formatKobo,
+  paymentReturnPath,
+  PendingPayment,
   PlanInfo,
   PlanKey,
+  readPendingPayment,
   scheduleDowngradeToFree,
   startCheckout,
   SubscriptionOverview,
@@ -33,12 +35,9 @@ const planNote: Record<PlanKey, string> = {
   annual: "365 days. Can't be cancelled or downgraded.",
 };
 
-type Return = { state: "checking" } | { state: "confirmed" } | { state: "failed" } | { state: "pending" } | null;
-
 export function SubscriptionManager() {
   const { roles, refreshUser } = useAuth();
   const router = useRouter();
-  const pathname = usePathname();
   const params = useSearchParams();
   const landlord = roles.find((r) => r.role === "landlord");
 
@@ -49,7 +48,8 @@ export function SubscriptionManager() {
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmDowngrade, setConfirmDowngrade] = useState(false);
-  const [back, setBack] = useState<Return>(null);
+  // A checkout this browser started and never saw the result of (closed the tab, went back): offer to resume it.
+  const [unfinished, setUnfinished] = useState<PendingPayment | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -60,37 +60,35 @@ export function SubscriptionManager() {
     }
   }, []);
 
-  // Coming back from Paystack (?reference=…): our server asks Paystack about the payment, then the
-  // page and the account's access flag are refreshed. Runs once per reference.
-  const handled = useRef<string | null>(null);
+  // Paystack now sends customers to /dashboard/subscription/return. A link that still points here
+  // with ?reference= (an older checkout, or a PAYSTACK_CALLBACK_URL set to this page) is passed on.
   const reference = params.get("reference") ?? params.get("trxref");
   useEffect(() => {
-    if (!reference || handled.current === reference) return;
-    handled.current = reference;
-    setBack({ state: "checking" });
-    (async () => {
-      try {
-        const p = await fetchPaymentStatus(reference);
-        setBack({ state: p.status === "confirmed" ? "confirmed" : p.status === "failed" ? "failed" : "pending" });
-      } catch {
-        setBack({ state: "pending" });
-      }
-      await refreshUser();
-      await load();
-      router.replace(pathname); // drop the reference from the address bar
-    })();
-  }, [reference, load, refreshUser, router, pathname]);
+    if (reference) router.replace(paymentReturnPath(reference));
+  }, [reference, router]);
 
   // First load. (A subscription to an external system: the setState happens in the callback.)
   useEffect(() => {
     let alive = true;
     fetchSubscriptionOverview()
-      .then((d) => alive && setData(d))
+      .then((d) => {
+        if (!alive) return;
+        setData(d);
+        setUnfinished(readPendingPayment());
+      })
       .catch((err) => alive && setLoadError(err instanceof Error ? err.message : "Couldn’t load your plan."));
     return () => {
       alive = false;
     };
   }, []);
+
+  // A link such as /dashboard/subscription#manage can only scroll once the section has rendered.
+  const loaded = data !== null;
+  useEffect(() => {
+    if (!loaded) return;
+    const id = window.location.hash.slice(1);
+    if (id) document.getElementById(id)?.scrollIntoView({ block: "start" });
+  }, [loaded]);
 
   const run = async (name: string, fn: () => Promise<void>) => {
     setBusy(name);
@@ -151,10 +149,15 @@ export function SubscriptionManager() {
         Browsing and searching are always free. A plan decides how many listings you can post in any {allowance.windowDays} days.
       </p>
 
-      {back?.state === "checking" && <Loader className="mt-4" label="Confirming your payment…" />}
-      {back?.state === "confirmed" && <StatusBanner className="mt-5" kind="subscription-inactive" title="Payment received" description="Thank you. Your plan is active, and a confirmation email is on its way." />}
-      {back?.state === "pending" && <StatusBanner className="mt-5" kind="pending" title="We’re still waiting for the payment to be confirmed" description="This can take a minute. Refresh this page shortly; your plan appears here as soon as it’s confirmed." />}
-      {back?.state === "failed" && <StatusBanner className="mt-5" kind="rejected" title="The payment didn’t go through" description="You haven’t been charged for a plan. You can try again below." />}
+      {unfinished && (
+        <StatusBanner
+          className="mt-5"
+          kind="pending"
+          title="You have a payment we haven’t confirmed yet"
+          description="If you finished paying, check what happened. If you left before paying, nothing was charged and you can ignore this."
+          action={<Button size="dense" onClick={() => router.push(paymentReturnPath(unfinished.reference))}>Check my payment</Button>}
+        />
+      )}
       {notice && <StatusBanner className="mt-5" kind="subscription-inactive" title={notice} />}
       {actionError && <StatusBanner className="mt-5" kind="rejected" title="That didn’t work" description={actionError} />}
 

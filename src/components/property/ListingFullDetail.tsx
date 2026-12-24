@@ -11,6 +11,7 @@ import { apiFetchListingById } from "@/lib/listings-client";
 import { AMENITY_LABELS, BATHROOM_TYPE_LABELS, FURNISHING_LABELS, PROPERTY_TYPE_LABELS, PropertyListing } from "@/lib/types";
 import { isShared, roomAvailabilityLabel, roomsOf, unavailableLabel } from "@/lib/shared-property";
 import { formatLocation } from "@/lib/nigeria-locations";
+import { BoldPill, PostedLabel, ResponseRateLine } from "@/components/property/AdSignals";
 
 function formatPrice(price: number, currency: string, type: string) {
   const amount = new Intl.NumberFormat("en-NG").format(price);
@@ -120,9 +121,13 @@ export function ListingFullDetail({ id }: { id: string }) {
             </p>
           )}
 
+          {listing.isBold && <BoldPill className="mt-2.5" />}
           <h1 className="mt-2.5 text-2xl font-bold text-[var(--color-text-primary)]">{listing.title}</h1>
           <p className="mt-1.5 text-[var(--color-text-secondary)]">
             {formatLocation(listing.state, listing.lga)} · {listing.bedrooms} bedroom{listing.bedrooms !== 1 ? "s" : ""} · {listing.viewCount} views
+          </p>
+          <p className="mt-1 text-sm">
+            <PostedLabel createdAt={listing.createdAt} /> · <ResponseRateLine response={listing.landlordResponse} />
           </p>
 
           <div className="mt-8 border-t border-[var(--color-border-hairline)] pt-8">

@@ -12,6 +12,9 @@ import { useLiveEvent, type ListingRemovedEvent, type ListingUpdatedEvent } from
 import { ListingAvailability, PropertyListing, SharedRoom } from "@/lib/types";
 import { isShared, roomAvailabilityLabel, roomsOf, unavailableLabel } from "@/lib/shared-property";
 import { formatLocation } from "@/lib/nigeria-locations";
+import { AdPromotion } from "@/components/dashboard/AdPromotion";
+import { ResponseRateCard } from "@/components/dashboard/ResponseRateCard";
+import { BoldPill } from "@/components/property/AdSignals";
 
 export default function ListingManagementDetail({ params }: PageProps<"/dashboard/listings/[id]">) {
   const { id } = use(params);
@@ -202,6 +205,7 @@ export default function ListingManagementDetail({ params }: PageProps<"/dashboar
 
   return (
     <div className="max-w-xl">
+      <ResponseRateCard />
       <div className="flex items-center gap-3">
         {/* "Live" (approved) beside "Unpublished" (hidden) reads as a
             contradiction, so while it's hidden only the visible state shows. */}
@@ -215,6 +219,7 @@ export default function ListingManagementDetail({ params }: PageProps<"/dashboar
         )}
         {unavailableLabel(listing) && <StatusBadge kind="unavailable" label={unavailableLabel(listing)!} />}
         <h1 className="text-2xl font-bold tracking-tight text-[var(--color-text-primary)]">{listing.title}</h1>
+        {listing.isBold && <BoldPill />}
       </div>
 
       <div className="mt-6 grid grid-cols-2 gap-4 rounded-[var(--radius-card)] border border-[var(--color-border-hairline)] bg-[var(--color-surface-raised)] p-5 shadow-[var(--elevation-xs)] sm:grid-cols-4">
@@ -242,6 +247,8 @@ export default function ListingManagementDetail({ params }: PageProps<"/dashboar
       </div>
 
       <p className="mt-4 text-sm text-[var(--color-text-secondary)]">{listing.description}</p>
+
+      <AdPromotion listing={listing} onChanged={(next) => { setListing(next); void refetchMyListings(); }} />
 
       {/* ROOM AVAILABILITY — landlord-managed, and the only thing that moves
           the available count a renter sees. Enquiries never change it: a
