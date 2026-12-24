@@ -6,6 +6,7 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Button } from "@/components/ui/Button";
 import { IconArrowRight, IconBath, IconBed, IconCheck, IconStar } from "@/components/ui/icons";
 import { useAuthGate } from "@/components/shared/AuthGate";
+import { BoldPill, PostedLabel, ResponseRateLine } from "@/components/property/AdSignals";
 import { useListings } from "@/lib/listings-context";
 import { PropertyListing } from "@/lib/types";
 import { isShared, unavailableLabel } from "@/lib/shared-property";
@@ -104,6 +105,7 @@ export function PropertyCard({
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-2 truncate font-bold text-[var(--color-text-primary)]">
             <span className="truncate">{listing.title}</span>
+            {listing.isBold && <BoldPill className="shrink-0 !px-2 !py-0.5" />}
             {/* The landlord's own row says it too — which listings are let
                 room by room is the first thing they need to tell apart here,
                 since only those have rooms to manage. */}
@@ -148,6 +150,7 @@ export function PropertyCard({
           }}
         />
         <div className="pointer-events-none absolute left-0 right-0 top-0 flex items-center gap-2 p-5 sm:p-7">
+          {listing.isBold && <BoldPill />}
           {listing.verified && <VerifiedPill />}
           {unavailableLabel(listing) && (
             <span className="rounded-full bg-[var(--color-surface-raised)]">
@@ -200,7 +203,12 @@ export function PropertyCard({
   // is rendered.
   const tag = secondaryTag(listing);
   return (
-    <div className="group relative h-full overflow-hidden rounded-2xl bg-[var(--color-surface-raised)] shadow-[var(--elevation-card)] transition-[transform,box-shadow] duration-300 hover:-translate-y-1 hover:shadow-[var(--elevation-card-hover)]">
+    <div
+      data-testid="property-card"
+      data-bold={listing.isBold ? "true" : "false"}
+      // A Bold Ad (Terms 4.3) is highlighted: a brand-colour frame and the Bold pill. Ordinary cards are unchanged.
+      className={`group relative h-full overflow-hidden rounded-2xl bg-[var(--color-surface-raised)] shadow-[var(--elevation-card)] transition-[transform,box-shadow] duration-300 hover:-translate-y-1 hover:shadow-[var(--elevation-card-hover)] ${listing.isBold ? "ring-2 ring-[var(--color-brand-primary)]" : ""}`}
+    >
       <Link href={`/listing/${listing.id}`} className="block">
         <div className="relative aspect-[4/3] w-full overflow-hidden bg-[var(--color-surface-dense)]">
           <Image
@@ -211,7 +219,12 @@ export function PropertyCard({
             className={`object-cover transition-transform duration-300 group-hover:scale-105 ${unavailableLabel(listing) ? "opacity-60" : ""}`}
           />
 
-          {listing.verified && <VerifiedPill className="absolute left-3 top-3" />}
+          {(listing.verified || listing.isBold) && (
+            <div className="absolute left-3 top-3 flex flex-col items-start gap-2">
+              {listing.isBold && <BoldPill />}
+              {listing.verified && <VerifiedPill />}
+            </div>
+          )}
 
           {/* Bottom-left: off the market (rented/sold) and the listing tag, side by
               side when both apply. Derived from real listing facts, never a
@@ -245,6 +258,9 @@ export function PropertyCard({
           <p className="u-ui mt-1 truncate text-sm text-[var(--color-text-body)]">
             {formatLocation(listing.state, listing.lga)} · {listing.viewCount} views
           </p>
+          <p className="u-ui mt-1 text-xs">
+            <PostedLabel createdAt={listing.createdAt} />
+          </p>
           <p className="u-numeric mt-3 text-xl font-bold text-[var(--color-deep-blue)]">{formatPrice(listing)}</p>
 
           <ul className="u-ui mt-4 flex items-center gap-5 border-t border-[var(--color-border-hairline)] pt-4 text-sm text-[var(--color-text-body)]">
@@ -259,6 +275,9 @@ export function PropertyCard({
               </li>
             )}
           </ul>
+          <p className="u-ui mt-3 truncate text-xs">
+            <ResponseRateLine response={listing.landlordResponse} />
+          </p>
         </div>
       </Link>
 

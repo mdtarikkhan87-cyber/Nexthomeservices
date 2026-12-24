@@ -3,9 +3,10 @@ const { body, param, validationResult } = require("express-validator");
 
 const prisma = require("../lib/prisma");
 const paystack = require("../lib/paystack");
-const { PLANS, DEFAULT_PLAN } = require("../lib/payment-plans");
+const { PLANS, ADDONS, DEFAULT_PLAN } = require("../lib/payment-plans");
 const {
   createPendingPayment,
+  createPendingAddonPayment,
   reconcilePending,
   cancelSubscription,
   scheduleDowngrade,
@@ -29,6 +30,8 @@ const publicPayment = (p) => ({
   currency: p.currency,
   plan: p.purpose,
   intent: p.intent,
+  // Set for an add-on (a Bold Ad): which listing it was bought for.
+  listingId: p.listingId ?? null,
   paidAt: p.paidAt,
   createdAt: p.createdAt,
 });
@@ -41,14 +44,18 @@ async function requireLandlord(req, res, next) {
   next();
 }
 
-// POST /payments/initialize   body: { plan?: "monthly" | "annual" }
+// POST /payments/initialize   body: { plan?: "monthly" | "annual" }  OR  { addon: "bold", listingId }
 // Starts a Paystack transaction for the signed-in user and returns where to send them to pay.
 // What it costs is worked out on the server from the account's current subscription (a fresh
 // period, or an upgrade credited for the unused part of the current one; lib/billing.js), never
 // from the request. The user's email is read from the database, not the request.
 router.post(
   "/initialize",
-  [body("plan").optional().isString().isIn(Object.keys(PLANS)).withMessage("Unknown plan.")],
+  [
+    body("plan").optional().isString().isIn(Object.keys(PLANS)).withMessage("Unknown plan."),
+    body("addon").optional().isString().isIn(Object.keys(ADDONS)).withMessage("Unknown add-on."),
+    body("listingId").if(body("addon").exists()).isString().notEmpty().withMessage("Choose which listing."),
+  ],
   requireLandlord,
   async (req, res) => {
     const errors = validationResult(req);
@@ -56,11 +63,15 @@ router.post(
     if (!paystack.isConfigured()) return notConfigured(res);
     await settleExpiredSubscriptions({ userId: req.user.sub });
 
+    const addonKey = req.body.addon ?? null;
+    if (addonKey && req.body.plan) return res.status(400).json({ message: "Buy a plan or an add-on, not both in one payment." });
     const planKey = req.body.plan ?? DEFAULT_PLAN;
     const user = await prisma.user.findUnique({ where: { id: req.user.sub }, select: { id: true, email: true } });
     if (!user) return res.status(401).json({ message: "Account no longer exists." });
 
-    const started = await createPendingPayment({ userId: user.id, planKey });
+    const started = addonKey
+      ? await createPendingAddonPayment({ userId: user.id, addonKey, listingId: req.body.listingId })
+      : await createPendingPayment({ userId: user.id, planKey });
     if (!started.ok) return res.status(409).json({ code: started.code, message: started.message });
     const { payment } = started;
     try {
@@ -69,8 +80,8 @@ router.post(
         amountKobo: payment.amount,
         currency: payment.currency,
         reference: payment.reference,
-        callbackUrl: process.env.PAYSTACK_CALLBACK_URL || `${process.env.FRONTEND_URL}/dashboard/subscription`,
-        metadata: { plan: planKey, intent: payment.intent },
+        callbackUrl: process.env.PAYSTACK_CALLBACK_URL || `${process.env.FRONTEND_URL}/dashboard/subscription/return`,
+        metadata: addonKey ? { addon: addonKey, intent: payment.intent } : { plan: planKey, intent: payment.intent },
       });
       res.status(201).json({
         reference: payment.reference,
@@ -80,8 +91,9 @@ router.post(
         publicKey: paystack.publicKey(),
         amount: payment.amount,
         currency: payment.currency,
-        plan: planKey,
+        plan: addonKey ?? planKey,
         intent: payment.intent,
+        listingId: payment.listingId ?? null,
         creditKobo: payment.creditKobo,
       });
     } catch (err) {
@@ -140,7 +152,10 @@ router.get("/:reference", [param("reference").isString().isLength({ min: 1, max:
   if (!payment) return res.status(404).json({ message: "Payment not found." });
   payment = await reconcilePending(payment);
   await settleExpiredSubscriptions({ userId: req.user.sub });
-  res.json(publicPayment(payment));
+  // A payment that was confirmed but couldn't be applied (the plan changed meanwhile, the ad was
+  // removed) is refunded automatically; say so, so the page doesn't claim it worked.
+  const refund = payment.status === "confirmed" ? await prisma.refund.findFirst({ where: { paymentId: payment.id }, select: { reason: true, status: true } }) : null;
+  res.json({ ...publicPayment(payment), refund: refund ? { reason: refund.reason, status: refund.status } : null });
 });
 
 module.exports = router;

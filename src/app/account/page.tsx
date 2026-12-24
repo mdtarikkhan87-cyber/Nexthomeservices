@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { AuthRequired } from "@/components/shared/AuthGate";
 import { ProfileCard } from "@/components/account/ProfileCard";
 import { DeleteAccountSection } from "@/components/account/DeleteAccountSection";
+import { PlanBillingSection } from "@/components/account/PlanBillingSection";
 import { TrustLayerVerification } from "@/components/shared/TrustLayerVerification";
 import { useNotifications } from "@/lib/notification-context";
 import { ROLE_LABELS as roleLabels, roleLandingHref } from "@/lib/roles";
@@ -193,6 +194,8 @@ function AccountContent() {
           )}
         </div>
       </div>
+
+      {roles.some((r) => r.role === "landlord") && <PlanBillingSection />}
 
       <DeleteAccountSection />
     </div>

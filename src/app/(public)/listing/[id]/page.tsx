@@ -48,6 +48,15 @@ export default async function ListingDetailPage({ params }: PageProps<"/listing/
     // (REVISION_LOG.md §15).
     occupancyType: listing.occupancyType,
     galleryCount: listing.galleryUrls?.length ?? 1,
+    isBold: listing.isBold,
+    createdAt: listing.createdAt,
+    // Picked field by field: nothing else the API sends about the advertiser may ride into the page.
+    landlordResponse: listing.landlordResponse && {
+      rated: listing.landlordResponse.rated,
+      ratePercent: listing.landlordResponse.ratePercent,
+      typicalReplyHours: listing.landlordResponse.typicalReplyHours,
+      windowDays: listing.landlordResponse.windowDays,
+    },
   };
 
   return <ListingDetailGate teaser={teaser} />;

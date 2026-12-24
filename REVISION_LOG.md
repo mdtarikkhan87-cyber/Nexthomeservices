@@ -312,6 +312,14 @@ The field is `occupancyType`, **not** `propertyType`. `propertyType` already exi
 
 The badge is a **category label** — the same class of fact as type, bedrooms and rentDuration, all of which the teaser already exposes. The public card shows it, so withholding it on the page that card links to would make the two disagree, which reads as a bug rather than as privacy. Verified in-browser: an anonymous request for a shared listing contains no room ids, no `rentPerRoom`, no `bathroomType`, no `maxOccupantsPerRoom` and no availability count anywhere in the HTML or RSC payload. The gated section is shown as a redacted "Rooms and facilities" block, consistent with the three that were already there.
 
+### ⚠ AMENDMENT (25 Dec 2026) — the public teaser carries three ad signals
+
+Phase 2 (Bold Ads, response rate, Renew; Terms 4.3, 4.8, 4.12) added three facts to `ListingTeaser` and to the public listing card: whether the ad is a **Bold Ad**, **the day it was first posted** (shown as "New Today" / "Posted N days ago"), and the advertiser's **response rate** (a percentage and a typical reply time, or "New advertiser").
+
+Why they are not paywalled detail: they describe the *advertisement and the advertiser*, not the property. Terms 3.1 limits "information about your viewed properties"; none of these tells a visitor anything about the property that the description, specification, amenities, full gallery or room detail do. Bold has to be visible to non-members for it to work at all (4.3: highlighted and above ordinary ads on the search page, which is public), the posting date was already in the public search payload (it drives the "New listings only" filter), and 4.8 expressly allows the response rate to be published "on your profile page or ad". The card shows all three, and the standing rule is card parity.
+
+What stays out: the number of enquiries behind the percentage, who enquired, anything from the conversations, and the date a Bold period ends (owner only). The teaser builder copies the response rate field by field. Revisit if the client wants any of the three held back for non-members.
+
 ### Concurrency, stated honestly
 
 `setRoomOccupied` in `lib/listings-context.tsx` is a single conditional state update — it tests `available` and writes `occupied` in one pass, and returns false to the loser. It is marked in the file as the swap point for `UPDATE rooms SET status='occupied' WHERE id=$1 AND status='available'`.

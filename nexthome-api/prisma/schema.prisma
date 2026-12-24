@@ -385,6 +385,13 @@ model Listing {
   isPublished  Boolean           @default(true)
   viewCount   Int               @default(0)
 
+  /// BOLD AD (Terms 4.3): while this is in the future the listing is a Bold Ad. A paid add-on,
+  /// separate from the subscription; see lib/payment-plans.js (ADDONS.bold) and lib/ad-rules.js.
+  boldUntil   DateTime?
+  /// RENEW (Terms 4.12): set each time the owner renews. Only the RANKING reads it (the later of
+  /// this and createdAt); createdAt, and so the "Posted X days ago" badge, never changes.
+  renewedAt   DateTime?
+
   occupancyType OccupancyType?  // absent/null = "entire"
   shared        SharedDetails?
 
@@ -503,6 +510,7 @@ model Conversation {
 
   @@index([participantAId])
   @@index([participantBId])
+  @@index([listingId])
   @@map("conversations")
 }
 
@@ -595,6 +603,8 @@ model Payment {
   creditKobo    Int           @default(0) // value of the unused old period credited against an upgrade
   basePeriodEnd DateTime?     // the subscription's period end when an upgrade was quoted: if it moved, the quote is stale
   refund        Refund?
+  /// For an add-on purchase (intent "addon", e.g. a Bold Ad): the listing it is for.
+  listingId     String?
 
   @@index([userId])
   @@map("payments")

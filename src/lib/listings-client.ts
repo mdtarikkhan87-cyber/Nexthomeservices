@@ -3,6 +3,7 @@ import {
   BathroomType,
   ContentItemState,
   FurnishingStatus,
+  LandlordResponse,
   ListingAvailability,
   ListingType,
   OccupancyType,
@@ -127,6 +128,11 @@ interface BackendListing {
   shared: BackendSharedDetails | null;
   createdAt: string;
   updatedAt: string;
+  isBold?: boolean;
+  renewedAt?: string | null;
+  boldUntil?: string | null;
+  nextRenewAt?: string | null;
+  landlordResponse?: LandlordResponse;
 }
 
 function toFrontendListing(b: BackendListing): PropertyListing {
@@ -151,6 +157,11 @@ function toFrontendListing(b: BackendListing): PropertyListing {
     verified: b.verified,
     status: STATUS_TO_FRONTEND[b.status],
     createdAt: b.createdAt,
+    isBold: b.isBold ?? false,
+    renewedAt: b.renewedAt ?? undefined,
+    boldUntil: b.boldUntil ?? undefined,
+    nextRenewAt: b.nextRenewAt ?? undefined,
+    landlordResponse: b.landlordResponse,
     availability: b.availability ?? "available",
     isPublished: b.isPublished ?? true,
     viewCount: b.viewCount,
@@ -313,6 +324,27 @@ export async function apiUpdateListing(
   });
   return toFrontendListing(result);
 }
+
+/** Reposts an ad to the top of the new listings (Terms 4.12). Doesn't change when it was first posted. */
+export async function apiRenewListing(id: string): Promise<PropertyListing> {
+  return toFrontendListing(await apiAuthedRequest<BackendListing>(`/listings/${id}/renew`, { method: "POST" }));
+}
+
+/** The signed-in landlord's own response record, and whether it is currently hiding their ads from search. */
+export interface MyResponseRate {
+  rated: boolean;
+  ratePercent: number | null;
+  typicalReplyHours: number | null;
+  windowDays: number;
+  counted: number;
+  answered: number;
+  waiting: number;
+  hidden: boolean;
+  hiddenListingCount: number;
+  exemptListingCount: number;
+  rules: { windowDays: number; graceHours: number; hideAfterEnquiries: number; hideBelowPercent: number };
+}
+export const apiFetchMyResponseRate = () => apiAuthedRequest<MyResponseRate>("/listings/mine/response-rate");
 
 export async function apiDeleteListing(id: string): Promise<void> {
   await apiAuthedRequest<void>(`/listings/${id}`, { method: "DELETE" });
