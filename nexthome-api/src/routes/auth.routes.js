@@ -7,6 +7,7 @@ const { body, validationResult } = require("express-validator");
 const prisma = require("../lib/prisma");
 const { isPreRegistrationDocumentKey } = require("../lib/document-key");
 const { removeOldSignupDocuments } = require("../lib/account-purge");
+const { settleExpiredSubscriptions } = require("../lib/subscription-settle");
 const { COMPANY_DOCUMENTS, parseDateOfBirth, formatDateOnly } = require("../lib/identity");
 const { authenticate } = require("../middleware/auth.middleware");
 const { sendEmail, buildWelcomeEmailHtml } = require("../lib/email");
@@ -273,6 +274,8 @@ router.post(
 
     const { email, password } = req.body;
 
+    // A paid period that has run out reverts to the free tier before the roles are read.
+    await settleExpiredSubscriptions();
     const user = await prisma.user.findUnique({
       where: { email },
       include: { roles: true },
@@ -316,6 +319,7 @@ router.post("/refresh", async (req, res) => {
 
   // Re-fetch roles rather than trusting stale claims, in case a role was
   // added/changed since the last token was issued.
+  await settleExpiredSubscriptions({ userId: rotated.userId });
   const user = await prisma.user.findUnique({
     where: { id: rotated.userId },
     include: { roles: true },
@@ -353,6 +357,7 @@ router.post("/logout", async (req, res) => {
 // GET /auth/me — requires "Authorization: Bearer <accessToken>" header
 // -----------------------------------------------------------------------
 router.get("/me", authenticate, async (req, res) => {
+  await settleExpiredSubscriptions({ userId: req.user.sub });
   const user = await prisma.user.findUnique({
     where: { id: req.user.sub },
     include: { roles: true },

@@ -3,6 +3,8 @@ const { param, query, validationResult } = require("express-validator");
 
 const prisma = require("../lib/prisma");
 const { auditUserSubject } = require("../lib/audit-subject");
+const { settleExpiredSubscriptions } = require("../lib/subscription-settle");
+const { processRefund } = require("../lib/payments");
 const { COMPANY_DOCUMENTS, formatDateOnly } = require("../lib/identity");
 const { authenticate, requireAdmin } = require("../middleware/auth.middleware");
 const {
@@ -93,6 +95,7 @@ router.get("/activity", async (req, res) => {
 // signed-URL document route below.
 // -----------------------------------------------------------------------
 router.get("/users", async (req, res) => {
+  await settleExpiredSubscriptions(); // a lapsed paid plan must not show as active
   const users = await prisma.user.findMany({
     // A purged account is an empty "Deleted user" tombstone (see lib/account-purge.js): nothing to review.
     where: { isAdmin: false, anonymizedAt: null },
@@ -348,7 +351,8 @@ async function setUserSubscriptionState(req, res, subscriptionState) {
   try {
     const updated = await prisma.userRole.update({
       where: { userId_role: { userId, role } },
-      data: { subscriptionState },
+      // An admin comp has no end date: clear any paid expiry, so a lapsing payment never revokes it.
+      data: { subscriptionState, subscriptionExpiresAt: null },
       include: { user: { select: { name: true } } },
     });
     publishRoleChange(userId, updated, ACTOR.ADMIN);
@@ -807,5 +811,39 @@ router.get(
     }
   },
 );
+
+// -----------------------------------------------------------------------
+// Refunds (Terms 5.5-5.10). A refund is requested from Paystack when a user cancels inside the
+// 3-day window; one that Paystack refused or could not be reached for is left "failed" with the
+// reason, and an admin can send it again here. Retrying is safe: lib/payments.js asks Paystack
+// whether it already holds a refund for the payment first.
+// -----------------------------------------------------------------------
+router.get("/refunds", async (req, res) => {
+  const rows = await prisma.refund.findMany({ orderBy: { createdAt: "desc" }, take: 100, include: { user: { select: { name: true } } } });
+  res.json(
+    rows.map((r) => ({
+      id: r.id,
+      status: r.status,
+      amountKobo: r.amountKobo,
+      reason: r.reason,
+      userName: r.user.name,
+      failureReason: r.failureReason,
+      attempts: r.attempts,
+      expectedAt: r.expectedAt,
+      processedAt: r.processedAt,
+      createdAt: r.createdAt,
+    })),
+  );
+});
+
+router.post("/refunds/:id/retry", [param("id").isString()], async (req, res) => {
+  if (!checkValidation(req, res)) return;
+  const refund = await prisma.refund.findUnique({ where: { id: req.params.id } });
+  if (!refund) return res.status(404).json({ message: "Refund not found." });
+  if (refund.status !== "failed") return res.status(409).json({ message: "Only a failed refund can be retried." });
+  const after = await processRefund(refund.id);
+  await logAudit(req, "Retried refund", `Refund ${refund.id}`, refund.userId);
+  res.json({ id: after.id, status: after.status, failureReason: after.failureReason });
+});
 
 module.exports = router;
