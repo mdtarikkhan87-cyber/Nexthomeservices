@@ -12,9 +12,11 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
-    // Plain CommonJS Express backend — the TypeScript rules above forbid
+    // Plain CommonJS Express backend ï¿½ the TypeScript rules above forbid
     // require() and would flag every file in it.
     "nexthome-api/**",
+    // Node-only browser/API test scripts (see nexthome-api/tests/README.md); not part of the Next.js app.
+    "e2e/**",
   ]),
 ]);
 

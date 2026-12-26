@@ -5,10 +5,17 @@ const crypto = require("crypto");
 // message. Errors from here carry a status and Paystack's own message, nothing else.
 //
 // Docs: https://paystack.com/docs/api/transaction/  and  https://paystack.com/docs/payments/webhooks/
-const API = "https://api.paystack.co";
+const DEFAULT_API = "https://api.paystack.co";
 const TIMEOUT_MS = 15000;
 
 const secretKey = () => (process.env.PAYSTACK_SECRET_KEY || "").trim();
+// The automated tests (CI and local) point this at a fake Paystack on localhost, so they never need real
+// credentials or the network. It is honoured ONLY together with a TEST key: a live key is always sent to
+// Paystack itself, whatever PAYSTACK_API_URL says, so this can never redirect real money or a live secret.
+const apiBase = () => {
+  const override = (process.env.PAYSTACK_API_URL || "").trim();
+  return override && secretKey().startsWith("sk_test_") ? override.replace(/\/+$/, "") : DEFAULT_API;
+};
 const isConfigured = () => secretKey().length > 0;
 // The public key is meant for the browser (opening Paystack's checkout); it cannot take money out.
 const publicKey = () => (process.env.PAYSTACK_PUBLIC_KEY || "").trim() || null;
@@ -25,7 +32,7 @@ async function request(method, path, body) {
   if (!isConfigured()) throw new PaystackError("Payments are not configured.");
   let res;
   try {
-    res = await fetch(API + path, {
+    res = await fetch(apiBase() + path, {
       method,
       headers: { authorization: `Bearer ${secretKey()}`, "content-type": "application/json" },
       ...(body && { body: JSON.stringify(body) }),

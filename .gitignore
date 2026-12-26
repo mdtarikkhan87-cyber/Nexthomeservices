@@ -43,3 +43,9 @@ next-env.d.ts
 
 # Database backups — contain real user data, never commit
 /backups/
+
+
+# test runner scratch output (logs, screenshots)
+nexthome-api/tests/.tmp/
+e2e/.shots/
+e2e/node_modules/

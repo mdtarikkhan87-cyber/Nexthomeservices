@@ -1,0 +1,8 @@
+{
+  "name": "nexthome-e2e",
+  "private": true,
+  "description": "Real-browser (headless Chrome) tests for the NextHome frontend. Run through nexthome-api/tests/run.mjs, which starts the stack each suite needs.",
+  "dependencies": {
+    "playwright-core": "^1.49.1"
+  }
+}
