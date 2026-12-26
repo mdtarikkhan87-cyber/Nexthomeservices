@@ -1,13 +1,51 @@
 name: CI
 
+# Runs on every push (any branch) and on every pull request into main. Nothing here uses a secret or touches a
+# real service: tests run against a throwaway Postgres container, a fake S3 and a fake Paystack, started inside
+# the job (see nexthome-api/tests/README.md). The one check to require in branch protection is "CI gate".
 on:
   push:
-    branches: [main]
   pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to the same branch/PR replaces a run that is still going.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Not a secret and not real: only used by `prisma validate`, which never connects.
+  DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
 
 jobs:
-  frontend:
+  # ---- which suites exist (read from the files, so a new suite can never be forgotten) -------------------------------
+  plan:
+    name: Plan
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      api: ${{ steps.suites.outputs.api }}
+      web: ${{ steps.suites.outputs.web }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: suites
+        run: |
+          json=$(node nexthome-api/tests/run.mjs --list-json)
+          echo "api=$(echo "$json" | node -pe 'JSON.stringify(JSON.parse(require("fs").readFileSync(0,"utf8")).api)')" >> "$GITHUB_OUTPUT"
+          echo "web=$(echo "$json" | node -pe 'JSON.stringify(JSON.parse(require("fs").readFileSync(0,"utf8")).web)')" >> "$GITHUB_OUTPUT"
+          echo "$json"
+
+  # ---- frontend: lint, production build, type-check; the build is reused by the browser tests -------------------------
+  frontend:
+    name: Frontend (lint, build, types)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -15,13 +53,32 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run lint
-      # `next build` (not bare `tsc --noEmit`) — it generates the PageProps /
-      # LayoutProps types that plain tsc doesn't know about, then type-checks.
-      - run: npm run build
+      - name: Lint (ESLint)
+        run: npm run lint
+      - name: Build (production)
+        # `next build` also generates the PageProps/LayoutProps types that a bare `tsc` doesn't know about, so it
+        # runs before the type-check. The API address is baked in so the browser tests can reuse this exact build.
+        run: npm run build
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:4000
+      - name: Type-check (tsc)
+        run: npx tsc --noEmit
+      - name: Keep the build for the browser tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-build
+          path: |
+            .next
+            !.next/cache
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
 
+  # ---- API: schema + lint -------------------------------------------------------------------------------------------
   api:
+    name: API (prisma validate, lint)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: nexthome-api
@@ -33,7 +90,119 @@ jobs:
           cache: npm
           cache-dependency-path: nexthome-api/package-lock.json
       - run: npm ci
-      - run: npx prisma validate
+      - name: Prisma schema valid
+        run: npx prisma validate
+      - name: Lint (oxlint)
+        run: npx oxlint src
+
+  # ---- API tests: one parallel job per suite, each with its own empty Postgres ------------------------------------------
+  api-tests:
+    name: API test (${{ matrix.suite }})
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.plan.outputs.api) }}
+    services:
+      postgres:
+        image: postgres:17
         env:
-          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
-      - run: npx oxlint src
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres # throwaway container, gone when the job ends
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: nexthome-api/package-lock.json
+      - name: Install API dependencies
+        run: npm ci
+        working-directory: nexthome-api
+      - name: Run ${{ matrix.suite }}
+        run: node tests/run.mjs ${{ matrix.suite }}
+        working-directory: nexthome-api
+      - name: Keep logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-test-logs-${{ matrix.suite }}
+          path: nexthome-api/tests/.tmp
+          include-hidden-files: true
+          retention-days: 7
+
+  # ---- Browser tests: headless Chrome against the production build from the frontend job ------------------------------
+  web-tests:
+    name: Browser test (${{ matrix.suite }})
+    needs: [plan, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.plan.outputs.web) }}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres # throwaway container, gone when the job ends
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            nexthome-api/package-lock.json
+            e2e/package-lock.json
+      - name: Install dependencies (frontend runtime, API, browser driver)
+        run: |
+          npm ci
+          npm ci --prefix nexthome-api
+          npm ci --prefix e2e
+      - name: Get the production build
+        uses: actions/download-artifact@v4
+        with:
+          name: web-build
+          path: .next
+      - name: Run ${{ matrix.suite }}
+        run: node nexthome-api/tests/run.mjs ${{ matrix.suite }}
+        env:
+          CHROME_PATH: /usr/bin/google-chrome # preinstalled on GitHub's Ubuntu runners
+      - name: Keep logs and screenshots of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-test-logs-${{ matrix.suite }}
+          path: |
+            nexthome-api/tests/.tmp
+            e2e/.shots
+          include-hidden-files: true
+          retention-days: 7
+
+  # ---- The single check to require --------------------------------------------------------------------------------------
+  gate:
+    name: CI gate
+    if: always()
+    needs: [plan, frontend, api, api-tests, web-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Everything must have passed (skipped or cancelled counts as failed)
+        run: |
+          echo '${{ toJSON(needs) }}' | node -e '
+            const needs = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const bad = Object.entries(needs).filter(([, v]) => v.result !== "success");
+            for (const [k, v] of Object.entries(needs)) console.log((v.result === "success" ? "ok   " : "FAIL ") + k + ": " + v.result);
+            if (bad.length) { console.error("\nCI gate: " + bad.map(([k]) => k).join(", ") + " did not pass."); process.exit(1); }
+          '
