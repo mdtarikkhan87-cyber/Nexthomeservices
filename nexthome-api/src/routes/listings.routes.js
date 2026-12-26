@@ -86,6 +86,13 @@ const AMENITIES = [
   "balcony",
 ];
 
+// price, bedrooms, bathrooms and the shared-room numbers are 32-bit integers in the database. A larger
+// number reaches Postgres as an overflow and used to come back as a 500. Writes are refused up front
+// with a 400 (it can't be stored); search filters are answered sensibly instead (see GET /listings).
+const INT_MAX = 2147483647;
+const TOO_BIG = `That number is too large (the most we can store is ${INT_MAX.toLocaleString("en-US")}).`;
+const tooBig = (v) => v !== undefined && Number(v) > INT_MAX;
+
 function checkValidation(req, res) {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
@@ -110,12 +117,12 @@ router.post(
   [
     body("type").isIn(LISTING_TYPES),
     body("description").isString().isLength({ min: 10, max: 5000 }).withMessage("The description must be 10 to 5000 characters."),
-    body("price").isInt({ min: 0 }),
+    body("price").isInt({ min: 0 }).bail().isInt({ max: INT_MAX }).withMessage(TOO_BIG),
     body("currency").optional().isString(),
     body("state").isString().notEmpty(),
     body("lga").optional().isString(),
-    body("bedrooms").isInt({ min: 0 }),
-    body("bathrooms").optional().isInt({ min: 0 }),
+    body("bedrooms").isInt({ min: 0 }).bail().isInt({ max: INT_MAX }).withMessage(TOO_BIG),
+    body("bathrooms").optional().isInt({ min: 0 }).bail().isInt({ max: INT_MAX }).withMessage(TOO_BIG),
     body("rentDuration").optional().isIn(RENT_DURATIONS),
     body("propertyType").optional().isIn(PROPERTY_TYPES),
     body("furnishing").optional().isIn(FURNISHING_STATUSES),
@@ -126,11 +133,11 @@ router.post(
     body("occupancyType").optional().isIn(OCCUPANCY_TYPES),
     // Only required/validated when occupancyType === "shared"
     body("shared").optional().isObject(),
-    body("shared.totalRooms").if(body("shared").exists()).isInt({ min: 1 }),
+    body("shared.totalRooms").if(body("shared").exists()).isInt({ min: 1 }).bail().isInt({ max: INT_MAX }).withMessage(TOO_BIG),
     body("shared.bathroomType").if(body("shared").exists()).isIn(BATHROOM_TYPES),
     body("shared.kitchenShared").if(body("shared").exists()).isBoolean(),
-    body("shared.maxOccupantsPerRoom").if(body("shared").exists()).isInt({ min: 1 }),
-    body("shared.rentPerRoom").if(body("shared").exists()).isInt({ min: 0 }),
+    body("shared.maxOccupantsPerRoom").if(body("shared").exists()).isInt({ min: 1 }).bail().isInt({ max: INT_MAX }).withMessage(TOO_BIG),
+    body("shared.rentPerRoom").if(body("shared").exists()).isInt({ min: 0 }).bail().isInt({ max: INT_MAX }).withMessage(TOO_BIG),
     body("shared.rooms").if(body("shared").exists()).isArray({ min: 1 }),
   ],
   async (req, res) => {
@@ -226,6 +233,13 @@ router.get(
     const page = parseInt(req.query.page) || 1;
     const limit = parseInt(req.query.limit) || 20;
 
+    // Nothing in the database can cost, or have, more than INT_MAX. So a minimum price or a bedroom
+    // count above it matches nothing (an empty result, not an error), and a maximum price above it
+    // is the same as no maximum. Neither is passed to Postgres, where it would overflow.
+    if (tooBig(minPrice) || tooBig(bedrooms)) {
+      return res.json({ listings: [], pagination: { page, limit, total: 0, totalPages: 0 } });
+    }
+
     const where = {
       status: "live",
       // Rented/sold listings stay reachable by direct link (GET /listings/:id)
@@ -240,7 +254,7 @@ router.get(
       ...((minPrice || maxPrice) && {
         price: {
           ...(minPrice && { gte: parseInt(minPrice) }),
-          ...(maxPrice && { lte: parseInt(maxPrice) }),
+          ...(maxPrice && !tooBig(maxPrice) && { lte: parseInt(maxPrice) }),
         },
       }),
     };
@@ -380,9 +394,9 @@ router.patch(
   [
     param("id").isString(),
     body("description").optional().isString().isLength({ min: 10, max: 5000 }).withMessage("The description must be 10 to 5000 characters."),
-    body("price").optional().isInt({ min: 0 }),
-    body("bedrooms").optional().isInt({ min: 0 }),
-    body("bathrooms").optional().isInt({ min: 0 }),
+    body("price").optional().isInt({ min: 0 }).bail().isInt({ max: INT_MAX }).withMessage(TOO_BIG),
+    body("bedrooms").optional().isInt({ min: 0 }).bail().isInt({ max: INT_MAX }).withMessage(TOO_BIG),
+    body("bathrooms").optional().isInt({ min: 0 }).bail().isInt({ max: INT_MAX }).withMessage(TOO_BIG),
     body("availability").optional().isIn(AVAILABILITIES),
     body("isPublished").optional().isBoolean({ strict: true }),
     photoUrlRule("photoUrl").optional(),
