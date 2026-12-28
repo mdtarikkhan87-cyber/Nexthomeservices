@@ -1,4 +1,5 @@
-require("dotenv").config();
+// Sentry first (it also loads .env): the SDK has to patch http / express before they are required.
+require("./instrument");
 
 const { assertEnv } = require("./lib/env");
 

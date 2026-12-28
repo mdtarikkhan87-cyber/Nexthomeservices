@@ -58,9 +58,13 @@ jobs:
       - name: Build (production)
         # `next build` also generates the PageProps/LayoutProps types that a bare `tsc` doesn't know about, so it
         # runs before the type-check. The API address is baked in so the browser tests can reuse this exact build.
+        # So is a Sentry DSN that points at the FAKE ingest the browser tests run (:4030): they run with error
+        # monitoring on, like production, and nothing is ever sent to the real Sentry. No SENTRY_AUTH_TOKEN here,
+        # so no source maps are uploaded or produced.
         run: npm run build
         env:
           NEXT_PUBLIC_API_URL: http://localhost:4000
+          NEXT_PUBLIC_SENTRY_DSN_FRONTEND: http://fakepublickey@127.0.0.1:4030/1
       - name: Type-check (tsc)
         run: npx tsc --noEmit
       - name: Keep the build for the browser tests

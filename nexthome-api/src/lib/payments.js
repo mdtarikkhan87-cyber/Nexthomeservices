@@ -8,6 +8,7 @@ const { getListingAllowance } = require("./listing-allowance");
 const { settleExpiredSubscriptions } = require("./subscription-settle");
 const { publishRoleChange, publishListingChange, ACTOR } = require("./realtime");
 const { sendEmail } = require("./email");
+const { captureError } = require("./monitoring");
 
 // PAYMENT RECORDS ARE THE SOURCE OF TRUTH for "did this user actually pay". A payment becomes
 // `confirmed` only here, from Paystack's own word (a signature-verified webhook, or a verify
@@ -260,7 +261,10 @@ async function reconcilePending(payment) {
     await applyTransaction(await paystack.verifyTransaction(payment.reference));
   } catch (err) {
     // A transaction Paystack has no record of yet (the customer hasn't opened checkout) is a normal "not yet".
-    if (!(err instanceof paystack.PaystackError)) console.error("[payments] reconcile failed:", err?.name || err);
+    if (!(err instanceof paystack.PaystackError)) {
+      console.error("[payments] reconcile failed:", err?.name || err);
+      captureError(err, "payments-reconcile");
+    }
   }
   return prisma.payment.findUnique({ where: { id: payment.id } });
 }
@@ -405,6 +409,7 @@ async function processRefund(refundId) {
     return setRefundFromPaystack(refund, created);
   } catch (err) {
     console.error(`[refunds] Paystack did not accept refund ${refund.id}:`, err instanceof paystack.PaystackError ? err.message : err?.name || "unexpected error");
+    captureError(err, "refund-create");
     return fail(err instanceof paystack.PaystackError ? err.message : "could_not_reach_paystack");
   }
 }

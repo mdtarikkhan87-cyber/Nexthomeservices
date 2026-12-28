@@ -7,6 +7,7 @@ const { settleExpiredSubscriptions } = require("../lib/subscription-settle");
 const { processRefund } = require("../lib/payments");
 const { COMPANY_DOCUMENTS, formatDateOnly } = require("../lib/identity");
 const { authenticate, requireAdmin } = require("../middleware/auth.middleware");
+const { captureError } = require("../lib/monitoring");
 const {
   ACTOR,
   publishRoleChange,
@@ -216,6 +217,7 @@ async function reviewUserRole(req, res, action) {
     res.json(updated);
   } catch (err) {
     console.error(`[admin] Failed to ${action} role ${role} for user ${userId}:`, err);
+    captureError(err, "admin");
     res.status(500).json({ message: "Couldn't update that role." });
   }
 }
@@ -313,6 +315,7 @@ router.get(
       res.json({ ...main, applicant: applicantDetails, ...(companyDocuments ? { companyDocuments } : {}) });
     } catch (err) {
       console.error(`[admin] Failed to load document for user ${userId}, role ${role}:`, err);
+      captureError(err, "admin");
       res.status(500).json({ message: "Couldn't load that document." });
     }
   },
@@ -473,6 +476,7 @@ router.get(
       res.json({ headline: ad.headline, linkUrl: ad.linkUrl, imageUrl, status: ad.status, isPlaceholder });
     } catch (err) {
       console.error(`[admin] Failed to load ad review for ${req.params.id}:`, err);
+      captureError(err, "admin");
       res.status(500).json({ message: "Couldn't load that advertisement." });
     }
   },
@@ -578,6 +582,7 @@ router.get(
       });
     } catch (err) {
       console.error(`[admin] Failed to load ${kind} review for ${id}:`, err);
+      captureError(err, "admin");
       res.status(500).json({ message: "Couldn't load that listing." });
     }
   },
@@ -638,6 +643,7 @@ router.patch(
             // Without the copy the ad would go live with an image nobody can
             // see, so it is NOT approved.
             console.error(`[admin] Couldn't publish the image for ad ${id}:`, err?.name || err);
+            captureError(err, "admin");
             return res.status(502).json({ message: "Couldn't publish the ad's image, so the ad was not approved. Try again." });
           }
           data.imageUrl = publicUrlForKey(publicKey);
@@ -761,6 +767,7 @@ router.get("/conversations", [query("userId").isString().notEmpty()], async (req
     );
   } catch (err) {
     console.error(`[admin] Failed to list conversations for user ${userId}:`, err);
+    captureError(err, "admin");
     res.status(500).json({ message: "Couldn't load those conversations." });
   }
 });
@@ -807,6 +814,7 @@ router.get(
       });
     } catch (err) {
       console.error(`[admin] Failed to load conversation ${id}:`, err);
+      captureError(err, "admin");
       res.status(500).json({ message: "Couldn't load that conversation." });
     }
   },

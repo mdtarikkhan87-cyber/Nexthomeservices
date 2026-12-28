@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { withSentryConfig } from "@sentry/nextjs/config";
 import path from "path";
 import { IMAGE_REMOTE_PATTERNS } from "./src/lib/image-hosts";
 
@@ -16,6 +17,8 @@ import { IMAGE_REMOTE_PATTERNS } from "./src/lib/image-hosts";
 //               photo (PhotoCarousel), blob: for the wizard's photo previews, data: for inline SVG.
 //   * connect:  the API (fetch + socket.io, https and wss), the S3 bucket (the browser PUTs photos
 //               straight to it with a presigned URL), and blob: (the uploader reads its own previews).
+//   * Sentry:   the browser posts error reports straight to the ingest host named in
+//               NEXT_PUBLIC_SENTRY_DSN_FRONTEND (connect-src only; added only when a DSN is set).
 //   * frames:   only the S3 bucket (the admin PDF document preview). Nothing may frame US.
 //   * Paystack: nothing. Checkout is a full-page redirect to checkout.paystack.com, and
 //               navigation isn't restricted by CSP. If the inline popup (js.paystack.co) is ever
@@ -33,6 +36,16 @@ function apiOrigins(): string[] {
     return [];
   }
 }
+// Where the browser sends error reports: the origin of the Sentry DSN, if one is configured.
+function sentryOrigins(): string[] {
+  const dsn = (process.env.NEXT_PUBLIC_SENTRY_DSN_FRONTEND ?? "").trim();
+  if (!dsn) return [];
+  try {
+    return [new URL(dsn).origin];
+  } catch {
+    return [];
+  }
+}
 // A build pointed at a local, plain-http API (my own testing) also needs the local fake storage.
 // Never true for the production build, whose API is https.
 const localBuild = !API_URL.startsWith("https://");
@@ -46,7 +59,7 @@ function contentSecurityPolicy(): string {
     "font-src": ["'self'", "data:"],
     "img-src": ["'self'", "data:", "blob:", "https:", ...(localBuild ? LOCAL.filter((s) => s.startsWith("http")) : [])],
     // blob: because uploadListingPhoto fetch()es the wizard's own blob: preview URL to read the file.
-    "connect-src": ["'self'", "blob:", ...apiOrigins(), S3_HOST, ...(localBuild ? LOCAL : [])],
+    "connect-src": ["'self'", "blob:", ...apiOrigins(), S3_HOST, ...sentryOrigins(), ...(localBuild ? LOCAL : [])],
     "frame-src": [S3_HOST, ...(localBuild ? LOCAL.filter((s) => s.startsWith("http")) : [])],
     "frame-ancestors": ["'none'"],
     "object-src": ["'none'"],
@@ -90,4 +103,40 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+// ---------------------------------------------------------------------------
+// Sentry build step: source maps.
+//
+// With SENTRY_AUTH_TOKEN set (Vercel, production builds), the build uploads the browser source maps
+// to Sentry so stack traces show real files and lines, then DELETES the browser .map files from the
+// build output, so they are never served to the public. Server source maps stay on the server, which
+// never serves them either.
+// Without a token (local builds, CI) nothing is uploaded and no browser source map is produced.
+// A failed upload prints a warning instead of failing the deploy: monitoring must never block a release.
+// ---------------------------------------------------------------------------
+const sentryAuthToken = process.env.SENTRY_AUTH_TOKEN?.trim();
+
+export default withSentryConfig(nextConfig, {
+  authToken: sentryAuthToken,
+  org: process.env.SENTRY_ORG,
+  project: process.env.SENTRY_PROJECT || "nexthome-frontend",
+  sourcemaps: {
+    disable: !sentryAuthToken,
+    delete: true,
+  },
+  // Errors only: leave the tracing, Session Replay and debug-logging code out of the bundles.
+  bundleSizeOptimizations: {
+    excludeDebugStatements: true,
+    excludeTracing: true,
+    excludeReplayShadowDom: true,
+    excludeReplayIframe: true,
+    excludeReplayWorker: true,
+  },
+  // The build plugin's own usage telemetry to Sentry: off.
+  telemetry: false,
+  silent: !process.env.CI && !process.env.VERCEL,
+  // Performance tracing isn't used, so there is no router-transition hook to export.
+  suppressOnRouterTransitionStartWarning: true,
+  errorHandler: (err: Error) => {
+    console.warn("[sentry] Source map upload failed; the build continues without it:", err.message);
+  },
+});
