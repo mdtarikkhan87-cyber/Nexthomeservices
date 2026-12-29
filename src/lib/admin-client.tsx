@@ -52,6 +52,37 @@ const SUBSCRIPTION_STATE_TO_FRONTEND: Record<BackendSubscriptionState, FrontendS
   active: "active",
 };
 
+// ---- Load state -------------------------------------------------------------
+//
+// A failed fetch used to leave an empty list, which every page rendered as "No
+// users yet" / "No complaints": a broken connection looked like an empty system.
+// Each list hook now also reports whether its LAST attempt is still running, worked,
+// or failed, and whether it has EVER worked (so a failed refresh can keep showing the
+// older data with a notice, instead of blanking the screen). Pages render this with
+// AdminLoadGate (components/admin/AdminLoadError.tsx).
+
+export type AdminLoadState = "loading" | "ready" | "error";
+
+export interface AdminLoad {
+  loadState: AdminLoadState;
+  /** At least one fetch has succeeded, so there is data on screen even if the latest attempt failed. */
+  hasLoaded: boolean;
+  /** Try again. Shows nothing new while it runs if there is already data. */
+  reload: () => void;
+}
+
+function useLoadStatus() {
+  const [loadState, setLoadState] = useState<AdminLoadState>("loading");
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const markLoading = useCallback(() => setLoadState("loading"), []);
+  const markLoaded = useCallback(() => {
+    setLoadState("ready");
+    setHasLoaded(true);
+  }, []);
+  const markFailed = useCallback(() => setLoadState("error"), []);
+  return { loadState, hasLoaded, markLoading, markLoaded, markFailed };
+}
+
 // ---- Audit log --------------------------------------------------------------
 //
 // REAL BACKEND NOW (see nexthome-api/src/routes/admin.routes.js GET
@@ -83,16 +114,26 @@ interface BackendAuditLogEntry {
 export function useAdminActivity() {
   const [entries, setEntries] = useState<AdminAuditLogEntry[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const { loadState, hasLoaded, markLoading, markLoaded, markFailed } = useLoadStatus();
 
   const refetch = useCallback(async () => {
     setIsLoading(true);
     try {
       const result = await apiAuthedRequest<BackendAuditLogEntry[]>("/admin/activity");
       setEntries(result.map((e) => ({ ...e, timestamp: new Date(e.timestamp) })));
+      markLoaded();
+    } catch (err) {
+      markFailed();
+      throw err;
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [markLoaded, markFailed]);
+
+  const reload = useCallback(() => {
+    markLoading();
+    refetch().catch(() => {});
+  }, [markLoading, refetch]);
 
   // Live: every admin action writes an audit entry.
   useLiveEvent<AdminQueueChangedEvent>("admin:queue-changed", () => {
@@ -106,7 +147,12 @@ export function useAdminActivity() {
       setIsLoading(true);
       try {
         const result = await apiAuthedRequest<BackendAuditLogEntry[]>("/admin/activity");
-        if (!cancelled) setEntries(result.map((e) => ({ ...e, timestamp: new Date(e.timestamp) })));
+        if (!cancelled) {
+          setEntries(result.map((e) => ({ ...e, timestamp: new Date(e.timestamp) })));
+          markLoaded();
+        }
+      } catch {
+        if (!cancelled) markFailed();
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -114,9 +160,9 @@ export function useAdminActivity() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [markLoaded, markFailed]);
 
-  return { entries, isLoading, refetch };
+  return { entries, isLoading, refetch, loadState, hasLoaded, reload };
 }
 
 // ---- Users ----------------------------------------------------------------
@@ -157,9 +203,17 @@ interface BackendAdminUser {
 
 export function useAdminUsers() {
   const [users, setUsers] = useState<AdminUser[]>([]);
+  const { loadState, hasLoaded, markLoading, markLoaded, markFailed } = useLoadStatus();
 
+  // Still throws on failure (setRole awaits it), but now also records that it failed.
   const refetch = useCallback(async () => {
-    const result = await apiAuthedRequest<BackendAdminUser[]>("/admin/users");
+    let result: BackendAdminUser[];
+    try {
+      result = await apiAuthedRequest<BackendAdminUser[]>("/admin/users");
+    } catch (err) {
+      markFailed();
+      throw err;
+    }
     setUsers(
       result.map((u) => ({
         id: u.id,
@@ -174,7 +228,13 @@ export function useAdminUsers() {
         })),
       })),
     );
-  }, []);
+    markLoaded();
+  }, [markLoaded, markFailed]);
+
+  const reload = useCallback(() => {
+    markLoading();
+    refetch().catch(() => {});
+  }, [markLoading, refetch]);
 
   // Live: a user submitted documents (or another admin acted) — re-read the queue.
   useLiveEvent<AdminQueueChangedEvent>("admin:queue-changed", (e) => {
@@ -190,7 +250,7 @@ export function useAdminUsers() {
       try {
         if (!cancelled) await refetch();
       } catch {
-        // leave empty — matches the mock layer's own fail-quiet shape
+        // refetch has recorded the failure (loadState "error"); the page shows it with a Retry.
       }
     });
     return () => {
@@ -221,6 +281,9 @@ export function useAdminUsers() {
 
   return {
     users,
+    loadState,
+    hasLoaded,
+    reload,
     verifyUserRole: (userId: string, role: RoleName) => setRole(userId, role, "verify"),
     rejectUserRole: (userId: string, role: RoleName) => setRole(userId, role, "reject"),
     activateSubscription: (userId: string) => setSubscription(userId, "activate-subscription"),
@@ -287,11 +350,25 @@ interface BackendAdminListingRow {
 
 export function useAdminListings() {
   const [listings, setListings] = useState<AdminListingRow[]>([]);
+  const { loadState, hasLoaded, markLoading, markLoaded, markFailed } = useLoadStatus();
 
+  // Still throws on failure (setStatus awaits it), but now also records that it failed.
   const refetch = useCallback(async () => {
-    const result = await apiAuthedRequest<BackendAdminListingRow[]>("/admin/listings");
+    let result: BackendAdminListingRow[];
+    try {
+      result = await apiAuthedRequest<BackendAdminListingRow[]>("/admin/listings");
+    } catch (err) {
+      markFailed();
+      throw err;
+    }
     setListings(result.map((row) => ({ ...row, status: STATUS_TO_FRONTEND[row.status] })));
-  }, []);
+    markLoaded();
+  }, [markLoaded, markFailed]);
+
+  const reload = useCallback(() => {
+    markLoading();
+    refetch().catch(() => {});
+  }, [markLoading, refetch]);
 
   // Live: a listing/service/ad was submitted (or another admin acted).
   useLiveEvent<AdminQueueChangedEvent>("admin:queue-changed", (e) => {
@@ -304,7 +381,7 @@ export function useAdminListings() {
       try {
         if (!cancelled) await refetch();
       } catch {
-        // leave empty — matches the mock layer's own fail-quiet shape
+        // refetch has recorded the failure (loadState "error"); the page shows it with a Retry.
       }
     });
     return () => {
@@ -328,6 +405,9 @@ export function useAdminListings() {
 
   return {
     listings,
+    loadState,
+    hasLoaded,
+    reload,
     pending: listings.filter((row) => row.status === "pending-review"),
     approveListing: (id: string) => setStatus(id, "approve"),
     rejectListing: (id: string) => setStatus(id, "reject"),
@@ -443,7 +523,7 @@ function toFrontendComplaint(b: BackendComplaint): Complaint {
   };
 }
 
-interface AdminComplaintsContextValue {
+interface AdminComplaintsContextValue extends AdminLoad {
   complaints: Complaint[];
   resolveComplaint: (id: string) => void;
 }
@@ -458,6 +538,7 @@ export function AdminComplaintsProvider({ children }: { children: ReactNode }) {
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   // Bumped by a live "admin:queue-changed" (kind "complaint") to re-read the list.
   const [reloadKey, setReloadKey] = useState(0);
+  const { loadState, hasLoaded, markLoading, markLoaded, markFailed } = useLoadStatus();
   useLiveEvent<AdminQueueChangedEvent>("admin:queue-changed", (e) => {
     if (e.kind === "complaint") setReloadKey((k) => k + 1);
   });
@@ -467,15 +548,24 @@ export function AdminComplaintsProvider({ children }: { children: ReactNode }) {
     Promise.resolve().then(async () => {
       try {
         const result = await apiAuthedRequest<BackendComplaint[]>("/admin/complaints");
-        if (!cancelled) setComplaints(result.map(toFrontendComplaint));
+        if (!cancelled) {
+          setComplaints(result.map(toFrontendComplaint));
+          markLoaded();
+        }
       } catch {
-        // leave empty — matches the mock layer's own fail-quiet shape
+        // Not an empty list: record the failure so the page can say so and offer a Retry.
+        if (!cancelled) markFailed();
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [reloadKey]);
+  }, [reloadKey, markLoaded, markFailed]);
+
+  const reload = useCallback(() => {
+    markLoading();
+    setReloadKey((k) => k + 1);
+  }, [markLoading]);
 
   const resolveComplaint = useCallback((id: string) => {
     apiAuthedRequest(`/admin/complaints/${id}/resolve`, { method: "PATCH" })
@@ -487,7 +577,10 @@ export function AdminComplaintsProvider({ children }: { children: ReactNode }) {
       });
   }, []);
 
-  const value = useMemo(() => ({ complaints, resolveComplaint }), [complaints, resolveComplaint]);
+  const value = useMemo(
+    () => ({ complaints, resolveComplaint, loadState, hasLoaded, reload }),
+    [complaints, resolveComplaint, loadState, hasLoaded, reload],
+  );
 
   return <AdminComplaintsContext.Provider value={value}>{children}</AdminComplaintsContext.Provider>;
 }

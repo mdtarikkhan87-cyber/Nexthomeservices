@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { ReactNode, useState } from "react";
+import { AdminLoadGate } from "@/components/admin/AdminLoadError";
 import { AdReviewDialog } from "@/components/admin/AdReviewDialog";
 import { DocumentReviewDialog } from "@/components/admin/DocumentReviewDialog";
 import { ListingReviewDialog } from "@/components/admin/ListingReviewDialog";
@@ -83,9 +84,22 @@ type AttentionItem =
   | { source: "listing"; row: AdminListingRow };
 
 export default function AdminOverviewPage() {
-  const { users, verifyUserRole, rejectUserRole } = useAdminUsers();
-  const { listings, pending, approveListing, rejectListing } = useAdminListings();
-  const { complaints } = useAdminComplaints();
+  const { users, loadState: usersState, hasLoaded: usersLoaded, reload: reloadUsers, verifyUserRole, rejectUserRole } = useAdminUsers();
+  const {
+    listings,
+    loadState: listingsState,
+    hasLoaded: listingsLoaded,
+    reload: reloadListings,
+    pending,
+    approveListing,
+    rejectListing,
+  } = useAdminListings();
+  const {
+    complaints,
+    loadState: complaintsState,
+    hasLoaded: complaintsLoaded,
+    reload: reloadComplaints,
+  } = useAdminComplaints();
   const [reviewing, setReviewing] = useState<AttentionItem | null>(null);
   const [verifying, setVerifying] = useState<{ userId: string; userName: string; role: RoleName } | null>(null);
   const [approving, setApproving] = useState<AdminListingRow | null>(null);
@@ -137,88 +151,100 @@ export default function AdminOverviewPage() {
         Manage users, listings, and complaints from the nav on the left.
       </p>
 
-      <StatTileGrid>
-        <StatTile
-          href="/admin/users"
-          count={pendingUsers}
-          label="Pending users"
-          badgeKind="pending"
-          badgeLabel="Pending"
-        />
-        <StatTile
-          href="/admin/listings"
-          count={pending.length}
-          label="Pending listings"
-          badgeKind="pending"
-          badgeLabel="Pending"
-          captions={[pendingBreakdown]}
-        />
-        <StatTile
-          href="/admin/listings"
-          count={liveListings.length}
-          label="Live listings"
-          badgeKind="live"
-          badgeLabel="Live"
-          captions={[liveBreakdown, `${rejectedListings} rejected`]}
-        />
-        <StatTile
-          href="/admin/complaints"
-          count={openComplaints}
-          label="Open complaints"
-          badgeKind="pending"
-          badgeLabel="Open"
-        />
-      </StatTileGrid>
-
-      <div className="mt-8">
-        <h2 className="u-label text-[var(--color-text-secondary)]">Needs your attention</h2>
-
-        {attentionItems.length === 0 ? (
-          <EmptyState
-            className="mt-2.5"
-            title="You're all caught up"
-            description="No pending users or listings need review right now."
+      {/* A failed load must not read as "0 pending, 0 live": the counts and the attention list
+          only show once all three lists have loaded, and a failed refresh gets a notice. */}
+      <AdminLoadGate
+        className="mt-6"
+        what="the overview"
+        load={[
+          { loadState: usersState, hasLoaded: usersLoaded, reload: reloadUsers },
+          { loadState: listingsState, hasLoaded: listingsLoaded, reload: reloadListings },
+          { loadState: complaintsState, hasLoaded: complaintsLoaded, reload: reloadComplaints },
+        ]}
+      >
+        <StatTileGrid>
+          <StatTile
+            href="/admin/users"
+            count={pendingUsers}
+            label="Pending users"
+            badgeKind="pending"
+            badgeLabel="Pending"
           />
-        ) : (
-          <ul className="mt-2.5 flex flex-col gap-1">
-            {attentionItems.map((item) => {
-              if (item.source === "user-role") {
-                const key = `${item.userId}:${item.role}`;
+          <StatTile
+            href="/admin/listings"
+            count={pending.length}
+            label="Pending listings"
+            badgeKind="pending"
+            badgeLabel="Pending"
+            captions={[pendingBreakdown]}
+          />
+          <StatTile
+            href="/admin/listings"
+            count={liveListings.length}
+            label="Live listings"
+            badgeKind="live"
+            badgeLabel="Live"
+            captions={[liveBreakdown, `${rejectedListings} rejected`]}
+          />
+          <StatTile
+            href="/admin/complaints"
+            count={openComplaints}
+            label="Open complaints"
+            badgeKind="pending"
+            badgeLabel="Open"
+          />
+        </StatTileGrid>
+
+        <div className="mt-8">
+          <h2 className="u-label text-[var(--color-text-secondary)]">Needs your attention</h2>
+
+          {attentionItems.length === 0 ? (
+            <EmptyState
+              className="mt-2.5"
+              title="You're all caught up"
+              description="No pending users or listings need review right now."
+            />
+          ) : (
+            <ul className="mt-2.5 flex flex-col gap-1">
+              {attentionItems.map((item) => {
+                if (item.source === "user-role") {
+                  const key = `${item.userId}:${item.role}`;
+                  return (
+                    <li
+                      key={key}
+                      className="flex flex-wrap items-center gap-2.5 rounded-[var(--radius-control)] border border-[var(--color-border-hairline)] px-3 py-1.5"
+                    >
+                      <StatusBadge kind="pending" label="Pending Document Review" dense />
+                      <p className="min-w-0 flex-1 truncate text-sm font-bold text-[var(--color-text-primary)]">
+                        {item.userName} — {ROLE_LABELS[item.role]}
+                      </p>
+                      <Button variant="secondary" size="dense" onClick={() => setReviewing(item)}>
+                        Review
+                      </Button>
+                    </li>
+                  );
+                }
+
+                const { row } = item;
                 return (
                   <li
-                    key={key}
+                    key={row.id}
                     className="flex flex-wrap items-center gap-2.5 rounded-[var(--radius-control)] border border-[var(--color-border-hairline)] px-3 py-1.5"
                   >
-                    <StatusBadge kind="pending" label="Pending Document Review" dense />
+                    <StatusBadge kind="pending" dense />
                     <p className="min-w-0 flex-1 truncate text-sm font-bold text-[var(--color-text-primary)]">
-                      {item.userName} — {ROLE_LABELS[item.role]}
+                      {row.title}
                     </p>
                     <Button variant="secondary" size="dense" onClick={() => setReviewing(item)}>
                       Review
                     </Button>
                   </li>
                 );
-              }
-
-              const { row } = item;
-              return (
-                <li
-                  key={row.id}
-                  className="flex flex-wrap items-center gap-2.5 rounded-[var(--radius-control)] border border-[var(--color-border-hairline)] px-3 py-1.5"
-                >
-                  <StatusBadge kind="pending" dense />
-                  <p className="min-w-0 flex-1 truncate text-sm font-bold text-[var(--color-text-primary)]">
-                    {row.title}
-                  </p>
-                  <Button variant="secondary" size="dense" onClick={() => setReviewing(item)}>
-                    Review
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
+              })}
+            </ul>
+          )}
+        </div>
+      </AdminLoadGate>
 
       {/* Every "Needs your attention" item is, by construction, in a
           pending state — a user-role item is always pending-admin-
