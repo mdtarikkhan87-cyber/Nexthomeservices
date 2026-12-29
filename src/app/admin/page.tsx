@@ -13,6 +13,7 @@ import { StatusBadge, statusBadgeColor, StatusKind } from "@/components/ui/Statu
 import { AdminListingRow, useAdminComplaints, useAdminListings, useAdminUsers } from "@/lib/admin-client";
 import { ROLE_LABELS } from "@/lib/roles";
 import { RoleName } from "@/lib/types";
+import { useAdminAction } from "@/lib/use-admin-action";
 
 function pluralize(count: number, singular: string, plural = `${singular}s`) {
   return `${count} ${count === 1 ? singular : plural}`;
@@ -100,6 +101,8 @@ export default function AdminOverviewPage() {
     hasLoaded: complaintsLoaded,
     reload: reloadComplaints,
   } = useAdminComplaints();
+  // Only one confirmation dialog is open at a time, so one action state serves all three.
+  const action = useAdminAction();
   const [reviewing, setReviewing] = useState<AttentionItem | null>(null);
   const [verifying, setVerifying] = useState<{ userId: string; userName: string; role: RoleName } | null>(null);
   const [approving, setApproving] = useState<AdminListingRow | null>(null);
@@ -318,10 +321,14 @@ export default function AdminOverviewPage() {
         description="Their document review passes and the role becomes verified."
         confirmLabel="Verify"
         destructive={false}
-        onCancel={() => setVerifying(null)}
-        onConfirm={() => {
-          if (verifying) verifyUserRole(verifying.userId, verifying.role);
+        busy={action.busy}
+        error={action.error}
+        onCancel={() => {
           setVerifying(null);
+          action.reset();
+        }}
+        onConfirm={async () => {
+          if (verifying && (await action.run(() => verifyUserRole(verifying.userId, verifying.role)))) setVerifying(null);
         }}
       />
 
@@ -331,10 +338,14 @@ export default function AdminOverviewPage() {
         description="It becomes visible to the public immediately."
         confirmLabel="Approve"
         destructive={false}
-        onCancel={() => setApproving(null)}
-        onConfirm={() => {
-          if (approving) approveListing(approving.id);
+        busy={action.busy}
+        error={action.error}
+        onCancel={() => {
           setApproving(null);
+          action.reset();
+        }}
+        onConfirm={async () => {
+          if (approving && (await action.run(() => approveListing(approving.id)))) setApproving(null);
         }}
       />
 
@@ -353,11 +364,19 @@ export default function AdminOverviewPage() {
             : "It will no longer be visible to the public."
         }
         confirmLabel="Reject"
-        onCancel={() => setRejecting(null)}
-        onConfirm={() => {
-          if (rejecting?.source === "user-role") rejectUserRole(rejecting.userId, rejecting.role);
-          if (rejecting?.source === "listing") rejectListing(rejecting.row.id);
+        busy={action.busy}
+        error={action.error}
+        onCancel={() => {
           setRejecting(null);
+          action.reset();
+        }}
+        onConfirm={async () => {
+          if (!rejecting) return;
+          const target = rejecting;
+          const done = await action.run(() =>
+            target.source === "user-role" ? rejectUserRole(target.userId, target.role) : rejectListing(target.row.id),
+          );
+          if (done) setRejecting(null);
         }}
       />
     </div>

@@ -7,10 +7,12 @@ import { ConfirmationDialog } from "@/components/ui/ConfirmationDialog";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Complaint, useAdminComplaints } from "@/lib/admin-client";
+import { useAdminAction } from "@/lib/use-admin-action";
 
 export default function AdminComplaintsPage() {
   const { complaints, loadState, hasLoaded, reload, resolveComplaint } = useAdminComplaints();
   const [resolving, setResolving] = useState<Complaint | null>(null);
+  const action = useAdminAction();
 
   return (
     <div>
@@ -55,10 +57,14 @@ export default function AdminComplaintsPage() {
         description="It will be marked resolved and removed from the open queue."
         confirmLabel="Resolve"
         destructive={false}
-        onCancel={() => setResolving(null)}
-        onConfirm={() => {
-          if (resolving) resolveComplaint(resolving.id);
+        busy={action.busy}
+        error={action.error}
+        onCancel={() => {
           setResolving(null);
+          action.reset();
+        }}
+        onConfirm={async () => {
+          if (resolving && (await action.run(() => resolveComplaint(resolving.id)))) setResolving(null);
         }}
       />
     </div>

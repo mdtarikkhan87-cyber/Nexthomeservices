@@ -140,12 +140,36 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
   return res.json();
 }
 
+// A signed-in request that gets no answer at all must end, not hang: after this long it is
+// abandoned and fails like a lost connection (a plain Error, not an ApiError).
+export const AUTHED_REQUEST_TIMEOUT_MS = 30_000;
+
+async function requestWithTimeout<T>(path: string, options: RequestInit): Promise<T> {
+  // A caller that brings its own AbortSignal keeps full control of cancelling.
+  if (options.signal) return request<T>(path, options);
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, AUTHED_REQUEST_TIMEOUT_MS);
+  try {
+    return await request<T>(path, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (timedOut) throw new Error("The request timed out.");
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Attaches the current access token, and retries ONCE after a silent token
 // refresh if the server says the token is expired/invalid (401).
+// Each attempt (the first, and the retry after a refresh) has its own 30-second limit.
 export async function authedRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const accessToken = getAccessToken();
   try {
-    return await request<T>(path, {
+    return await requestWithTimeout<T>(path, {
       ...options,
       headers: { ...options.headers, Authorization: `Bearer ${accessToken}` },
     });
@@ -153,7 +177,7 @@ export async function authedRequest<T>(path: string, options: RequestInit = {}):
     if (err instanceof ApiError && err.status === 401) {
       const refreshed = await tryRefresh();
       if (refreshed) {
-        return request<T>(path, {
+        return requestWithTimeout<T>(path, {
           ...options,
           headers: { ...options.headers, Authorization: `Bearer ${refreshed}` },
         });

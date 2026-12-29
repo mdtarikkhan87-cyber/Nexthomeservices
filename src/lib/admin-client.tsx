@@ -2,6 +2,7 @@
 
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useLiveEvent, type AdminQueueChangedEvent } from "./live-events";
+import { AdminActionError } from "./admin-action-error";
 import { authedRequest as apiAuthedRequest } from "./backend-client";
 import { ContentItemState, RoleName } from "./types";
 
@@ -81,6 +82,24 @@ function useLoadStatus() {
   }, []);
   const markFailed = useCallback(() => setLoadState("error"), []);
   return { loadState, hasLoaded, markLoading, markLoaded, markFailed };
+}
+
+// ---- Actions ----------------------------------------------------------------
+//
+// Every moderation action is a PATCH followed by a re-read of the list. The two steps fail
+// differently, and only the first is the action failing:
+//   - the PATCH fails: re-read the list quietly (another admin may already have done it, or the
+//     server may have saved it before erroring) and rethrow, so the page can show why;
+//   - the PATCH worked but the re-read fails: the action did NOT fail. The list's own
+//     "Couldn't refresh" notice (loadState) covers it, so it is swallowed here.
+async function patchThenRefresh(path: string, refetch: () => Promise<void>) {
+  try {
+    await apiAuthedRequest(path, { method: "PATCH" });
+  } catch (err) {
+    refetch().catch(() => {});
+    throw err;
+  }
+  await refetch().catch(() => {});
 }
 
 // ---- Audit log --------------------------------------------------------------
@@ -260,10 +279,7 @@ export function useAdminUsers() {
 
   const setRole = useCallback(
     async (userId: string, role: RoleName, action: "verify" | "reject") => {
-      await apiAuthedRequest(`/admin/users/${userId}/roles/${ROLE_TO_BACKEND[role]}/${action}`, {
-        method: "PATCH",
-      });
-      await refetch();
+      await patchThenRefresh(`/admin/users/${userId}/roles/${ROLE_TO_BACKEND[role]}/${action}`, refetch);
     },
     [refetch],
   );
@@ -273,8 +289,7 @@ export function useAdminUsers() {
   // subscriptionState to that one role.
   const setSubscription = useCallback(
     async (userId: string, action: "activate-subscription" | "deactivate-subscription") => {
-      await apiAuthedRequest(`/admin/users/${userId}/roles/landlord/${action}`, { method: "PATCH" });
-      await refetch();
+      await patchThenRefresh(`/admin/users/${userId}/roles/landlord/${action}`, refetch);
     },
     [refetch],
   );
@@ -396,9 +411,12 @@ export function useAdminListings() {
   const setStatus = useCallback(
     async (id: string, action: "approve" | "reject") => {
       const row = listings.find((r) => r.id === id);
-      if (!row) return;
-      await apiAuthedRequest(`/admin/listings/${row.kind}/${id}/${action}`, { method: "PATCH" });
-      await refetch();
+      if (!row) {
+        // Used to return silently, which looked like success. Say so, and re-read the list.
+        refetch().catch(() => {});
+        throw new AdminActionError("That item is no longer in the list. Refresh the page and try again.");
+      }
+      await patchThenRefresh(`/admin/listings/${row.kind}/${id}/${action}`, refetch);
     },
     [listings, refetch],
   );
@@ -525,7 +543,8 @@ function toFrontendComplaint(b: BackendComplaint): Complaint {
 
 interface AdminComplaintsContextValue extends AdminLoad {
   complaints: Complaint[];
-  resolveComplaint: (id: string) => void;
+  /** Resolves when the server has saved it; rejects (so the page can show why) when it has not. */
+  resolveComplaint: (id: string) => Promise<void>;
 }
 
 const AdminComplaintsContext = createContext<AdminComplaintsContextValue | null>(null);
@@ -567,14 +586,14 @@ export function AdminComplaintsProvider({ children }: { children: ReactNode }) {
     setReloadKey((k) => k + 1);
   }, [markLoading]);
 
-  const resolveComplaint = useCallback((id: string) => {
-    apiAuthedRequest(`/admin/complaints/${id}/resolve`, { method: "PATCH" })
-      .then(() => {
-        setComplaints((prev) => prev.map((c) => (c.id === id ? { ...c, status: "resolved" as const } : c)));
-      })
-      .catch(() => {
-        // leave stale on failure — same fail-quiet behavior as elsewhere
-      });
+  const resolveComplaint = useCallback(async (id: string) => {
+    try {
+      await apiAuthedRequest(`/admin/complaints/${id}/resolve`, { method: "PATCH" });
+    } catch (err) {
+      setReloadKey((k) => k + 1); // re-read the list quietly: it may already be resolved
+      throw err;
+    }
+    setComplaints((prev) => prev.map((c) => (c.id === id ? { ...c, status: "resolved" as const } : c)));
   }, []);
 
   const value = useMemo(
