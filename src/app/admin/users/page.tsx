@@ -8,6 +8,7 @@ import { ConfirmationDialog } from "@/components/ui/ConfirmationDialog";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge, StatusKind } from "@/components/ui/StatusBadge";
 import { useAdminUsers } from "@/lib/admin-client";
+import { useAdminAction } from "@/lib/use-admin-action";
 import { ROLE_LABELS } from "@/lib/roles";
 import { RoleName, RoleState } from "@/lib/types";
 
@@ -28,6 +29,8 @@ type ReviewTarget = { userId: string; userName: string; role: RoleName; mode: "a
 export default function AdminUsersPage() {
   const { users, loadState, hasLoaded, reload, verifyUserRole, rejectUserRole, activateSubscription, deactivateSubscription } =
     useAdminUsers();
+  // Only one confirmation dialog is open at a time, so one action state serves all three.
+  const action = useAdminAction();
   const [rejecting, setRejecting] = useState<{ userId: string; userName: string; role: RoleName } | null>(null);
   const [verifying, setVerifying] = useState<{ userId: string; userName: string; role: RoleName } | null>(null);
   const [reviewing, setReviewing] = useState<ReviewTarget | null>(null);
@@ -194,10 +197,14 @@ export default function AdminUsersPage() {
         description="Their document review passes and the role becomes verified."
         confirmLabel="Verify"
         destructive={false}
-        onCancel={() => setVerifying(null)}
-        onConfirm={() => {
-          if (verifying) verifyUserRole(verifying.userId, verifying.role);
+        busy={action.busy}
+        error={action.error}
+        onCancel={() => {
           setVerifying(null);
+          action.reset();
+        }}
+        onConfirm={async () => {
+          if (verifying && (await action.run(() => verifyUserRole(verifying.userId, verifying.role)))) setVerifying(null);
         }}
       />
 
@@ -206,10 +213,14 @@ export default function AdminUsersPage() {
         title={rejecting ? `Reject ${ROLE_LABELS[rejecting.role]} for ${rejecting.userName}?` : ""}
         description="Their document review is denied and the role returns to Role Added, unverified."
         confirmLabel="Reject"
-        onCancel={() => setRejecting(null)}
-        onConfirm={() => {
-          if (rejecting) rejectUserRole(rejecting.userId, rejecting.role);
+        busy={action.busy}
+        error={action.error}
+        onCancel={() => {
           setRejecting(null);
+          action.reset();
+        }}
+        onConfirm={async () => {
+          if (rejecting && (await action.run(() => rejectUserRole(rejecting.userId, rejecting.role)))) setRejecting(null);
         }}
       />
 
@@ -227,13 +238,16 @@ export default function AdminUsersPage() {
         }
         confirmLabel={subscriptionAction?.activate ? "Activate" : "Deactivate"}
         destructive={!subscriptionAction?.activate}
-        onCancel={() => setSubscriptionAction(null)}
-        onConfirm={() => {
-          if (subscriptionAction) {
-            if (subscriptionAction.activate) activateSubscription(subscriptionAction.userId);
-            else deactivateSubscription(subscriptionAction.userId);
-          }
+        busy={action.busy}
+        error={action.error}
+        onCancel={() => {
           setSubscriptionAction(null);
+          action.reset();
+        }}
+        onConfirm={async () => {
+          if (!subscriptionAction) return;
+          const { userId, activate } = subscriptionAction;
+          if (await action.run(() => (activate ? activateSubscription(userId) : deactivateSubscription(userId)))) setSubscriptionAction(null);
         }}
       />
     </div>
