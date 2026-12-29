@@ -106,6 +106,7 @@ await page.waitForTimeout(800);
 ok("a 409 shows the server's own sentence", (await alertText()).includes("This role is already verified."), await alertText());
 
 await confirm().getByRole("button", { name: "Cancel" }).click();
+await confirm().waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
 ok("Cancel closes the dialog", (await confirm().count()) === 0);
 await openReject("ActErr Alpha");
 ok("reopening it shows no leftover error", (await confirm().getByRole("alert").count()) === 0);
@@ -127,6 +128,7 @@ section("3. Retrying after the problem is gone works");
 patch.mode = "ok";
 await confirmBtn("Reject").click();
 await page.waitForTimeout(1500);
+await confirm().waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
 ok("the dialog closes on success", (await confirm().count()) === 0);
 ok("the role went back to Role Added", (await roleState(alpha.id)) === "role_added");
 
@@ -138,6 +140,7 @@ refresh.failUsers = true; patch.mode = "ok";
 await confirmBtn("Reject").click();
 await page.waitForTimeout(1500);
 {
+  await confirm().waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
   const body = await page.locator("body").innerText();
   ok("the dialog closed", (await confirm().count()) === 0);
   ok("no action error is shown", !body.includes("Couldn't update") && !body.includes("Something went wrong"));
@@ -164,6 +167,7 @@ await userCard("ActErr Gamma").getByRole("button", { name: "Review document" }).
   patch.mode = "ok";
   await confirmBtn("Verify").click();
   await page.waitForTimeout(1500);
+  await confirm().waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
   ok("retry verifies it", (await confirm().count()) === 0 && (await roleState(gamma.id)) === "role_verified");
 }
 
@@ -201,6 +205,7 @@ await page.getByRole("button", { name: "Review", exact: true }).first().click();
   patch.mode = "ok";
   await confirmBtn("Approve").click();
   await page.waitForTimeout(1500);
+  await confirm().waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
   ok("retry approves it", (await confirm().count()) === 0 && (await prisma.listing.findUnique({ where: { id: listing.id } })).status === "live");
 }
 
@@ -218,6 +223,7 @@ await page.goto(WEB + "/admin/complaints", { waitUntil: "networkidle" });
   patch.mode = "ok";
   await confirmBtn("Resolve").click();
   await page.waitForTimeout(1500);
+  await confirm().waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
   ok("retry resolves it", (await confirm().count()) === 0 && (await prisma.complaintTicket.findUnique({ where: { id: complaint.id } })).status === "resolved");
 }
 
