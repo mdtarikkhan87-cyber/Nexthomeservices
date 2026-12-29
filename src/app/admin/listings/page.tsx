@@ -2,6 +2,7 @@
 
 import { motion } from "motion/react";
 import { useState } from "react";
+import { AdminLoadGate } from "@/components/admin/AdminLoadError";
 import { AdminListingKindToggle, ListingKind } from "@/components/admin/AdminListingKindToggle";
 import { AdReviewDialog } from "@/components/admin/AdReviewDialog";
 import { ListingReviewDialog } from "@/components/admin/ListingReviewDialog";
@@ -90,7 +91,7 @@ function ListingRows({ rows, onReview }: { rows: AdminListingRow[]; onReview: (r
 }
 
 export default function AdminListingsPage() {
-  const { listings, approveListing, rejectListing } = useAdminListings();
+  const { listings, loadState, hasLoaded, reload, approveListing, rejectListing } = useAdminListings();
   const [rejecting, setRejecting] = useState<AdminListingRow | null>(null);
   const [approving, setApproving] = useState<AdminListingRow | null>(null);
   const [reviewing, setReviewing] = useState<AdminListingRow | null>(null);
@@ -127,6 +128,7 @@ export default function AdminListingsPage() {
         <StatusFilterToggle status={status} onChange={setStatus} />
       </div>
 
+      <AdminLoadGate load={{ loadState, hasLoaded, reload }} what="listings" className="mt-6">
       {visible.length === 0 ? (
         <EmptyState
           className="mt-6"
@@ -144,6 +146,7 @@ export default function AdminListingsPage() {
       ) : (
         <ListingRows rows={visible} onReview={setReviewing} />
       )}
+      </AdminLoadGate>
 
       {reviewing &&
         (reviewing.kind === "advertisement" ? (

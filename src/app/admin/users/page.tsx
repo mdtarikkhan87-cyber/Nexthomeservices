@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { AdminLoadGate } from "@/components/admin/AdminLoadError";
 import { DocumentReviewDialog } from "@/components/admin/DocumentReviewDialog";
 import { Button } from "@/components/ui/Button";
 import { ConfirmationDialog } from "@/components/ui/ConfirmationDialog";
@@ -25,7 +26,8 @@ const SUBSCRIPTION_BADGE: Record<"inactive" | "pending-confirmation" | "active",
 type ReviewTarget = { userId: string; userName: string; role: RoleName; mode: "actionable" | "previous" | "verified" };
 
 export default function AdminUsersPage() {
-  const { users, verifyUserRole, rejectUserRole, activateSubscription, deactivateSubscription } = useAdminUsers();
+  const { users, loadState, hasLoaded, reload, verifyUserRole, rejectUserRole, activateSubscription, deactivateSubscription } =
+    useAdminUsers();
   const [rejecting, setRejecting] = useState<{ userId: string; userName: string; role: RoleName } | null>(null);
   const [verifying, setVerifying] = useState<{ userId: string; userName: string; role: RoleName } | null>(null);
   const [reviewing, setReviewing] = useState<ReviewTarget | null>(null);
@@ -43,6 +45,7 @@ export default function AdminUsersPage() {
         Role Added.
       </p>
 
+      <AdminLoadGate load={{ loadState, hasLoaded, reload }} what="users" className="mt-6">
       {users.length === 0 ? (
         <EmptyState className="mt-6" title="No users yet" />
       ) : (
@@ -157,6 +160,7 @@ export default function AdminUsersPage() {
           ))}
         </ul>
       )}
+      </AdminLoadGate>
 
       {reviewing && (
         <DocumentReviewDialog

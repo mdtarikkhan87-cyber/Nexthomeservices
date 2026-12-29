@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { AdminLoadGate } from "@/components/admin/AdminLoadError";
 import { ConversationMessagesDialog } from "@/components/admin/ConversationMessagesDialog";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -13,7 +14,7 @@ import { ROLE_LABELS } from "@/lib/roles";
 const MAX_MATCHES = 8;
 
 export default function AdminMessagesPage() {
-  const { users } = useAdminUsers();
+  const { users, loadState, hasLoaded, reload } = useAdminUsers();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<AdminUser | null>(null);
   const [conversations, setConversations] = useState<AdminConversationSummary[] | null>(null);
@@ -57,6 +58,7 @@ export default function AdminMessagesPage() {
         people in the conversation, but kept here. Every look is recorded in Activity.
       </p>
 
+      <AdminLoadGate load={{ loadState, hasLoaded, reload }} what="accounts" className="mt-6">
       <div className="mt-6 max-w-md">
         <Label htmlFor="message-user-search">Find an account</Label>
         <Input
@@ -143,6 +145,7 @@ export default function AdminMessagesPage() {
           )}
         </section>
       )}
+      </AdminLoadGate>
 
       {viewing && <ConversationMessagesDialog open conversationId={viewing} onClose={() => setViewing(null)} />}
     </div>

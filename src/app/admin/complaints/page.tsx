@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { AdminLoadGate } from "@/components/admin/AdminLoadError";
 import { Button } from "@/components/ui/Button";
 import { ConfirmationDialog } from "@/components/ui/ConfirmationDialog";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -8,7 +9,7 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Complaint, useAdminComplaints } from "@/lib/admin-client";
 
 export default function AdminComplaintsPage() {
-  const { complaints, resolveComplaint } = useAdminComplaints();
+  const { complaints, loadState, hasLoaded, reload, resolveComplaint } = useAdminComplaints();
   const [resolving, setResolving] = useState<Complaint | null>(null);
 
   return (
@@ -18,6 +19,7 @@ export default function AdminComplaintsPage() {
         Reports submitted through the public Report a Concern form.
       </p>
 
+      <AdminLoadGate load={{ loadState, hasLoaded, reload }} what="complaints" className="mt-6">
       {complaints.length === 0 ? (
         <EmptyState className="mt-6" title="No complaints" description="Nothing has been reported yet." />
       ) : (
@@ -45,6 +47,7 @@ export default function AdminComplaintsPage() {
           ))}
         </ul>
       )}
+      </AdminLoadGate>
 
       <ConfirmationDialog
         open={resolving !== null}

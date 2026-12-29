@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { ReactNode, useState } from "react";
+import { AdminLoadGate } from "@/components/admin/AdminLoadError";
 import { AdReviewDialog } from "@/components/admin/AdReviewDialog";
 import { DocumentReviewDialog } from "@/components/admin/DocumentReviewDialog";
 import { ListingReviewDialog } from "@/components/admin/ListingReviewDialog";
@@ -83,9 +84,22 @@ type AttentionItem =
   | { source: "listing"; row: AdminListingRow };
 
 export default function AdminOverviewPage() {
-  const { users, verifyUserRole, rejectUserRole } = useAdminUsers();
-  const { listings, pending, approveListing, rejectListing } = useAdminListings();
-  const { complaints } = useAdminComplaints();
+  const { users, loadState: usersState, hasLoaded: usersLoaded, reload: reloadUsers, verifyUserRole, rejectUserRole } = useAdminUsers();
+  const {
+    listings,
+    loadState: listingsState,
+    hasLoaded: listingsLoaded,
+    reload: reloadListings,
+    pending,
+    approveListing,
+    rejectListing,
+  } = useAdminListings();
+  const {
+    complaints,
+    loadState: complaintsState,
+    hasLoaded: complaintsLoaded,
+    reload: reloadComplaints,
+  } = useAdminComplaints();
   const [reviewing, setReviewing] = useState<AttentionItem | null>(null);
   const [verifying, setVerifying] = useState<{ userId: string; userName: string; role: RoleName } | null>(null);
   const [approving, setApproving] = useState<AdminListingRow | null>(null);
@@ -137,6 +151,17 @@ export default function AdminOverviewPage() {
         Manage users, listings, and complaints from the nav on the left.
       </p>
 
+      {/* A failed load must not read as "0 pending, 0 live": the counts and the attention list
+          only show once all three lists have loaded, and a failed refresh gets a notice. */}
+      <AdminLoadGate
+        className="mt-6"
+        what="the overview"
+        load={[
+          { loadState: usersState, hasLoaded: usersLoaded, reload: reloadUsers },
+          { loadState: listingsState, hasLoaded: listingsLoaded, reload: reloadListings },
+          { loadState: complaintsState, hasLoaded: complaintsLoaded, reload: reloadComplaints },
+        ]}
+      >
       <StatTileGrid>
         <StatTile
           href="/admin/users"
@@ -219,6 +244,7 @@ export default function AdminOverviewPage() {
           </ul>
         )}
       </div>
+      </AdminLoadGate>
 
       {/* Every "Needs your attention" item is, by construction, in a
           pending state — a user-role item is always pending-admin-

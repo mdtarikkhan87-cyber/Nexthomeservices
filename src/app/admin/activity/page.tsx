@@ -1,12 +1,12 @@
 "use client";
 
+import { AdminLoadGate } from "@/components/admin/AdminLoadError";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { Loader } from "@/components/ui/Loader";
 import { useAdminActivity } from "@/lib/admin-client";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 
 export default function AdminActivityPage() {
-  const { entries, isLoading } = useAdminActivity();
+  const { entries, loadState, hasLoaded, reload } = useAdminActivity();
 
   return (
     <div>
@@ -15,9 +15,8 @@ export default function AdminActivityPage() {
         A real, persisted record of moderation actions across every admin session, newest first.
       </p>
 
-      {isLoading && entries.length === 0 ? (
-        <Loader label="Loading activity…" className="mt-6" />
-      ) : entries.length === 0 ? (
+      <AdminLoadGate load={{ loadState, hasLoaded, reload }} what="activity" className="mt-6">
+      {entries.length === 0 ? (
         <EmptyState
           className="mt-6"
           title="No activity yet"
@@ -40,6 +39,7 @@ export default function AdminActivityPage() {
           ))}
         </ul>
       )}
+      </AdminLoadGate>
     </div>
   );
 }
