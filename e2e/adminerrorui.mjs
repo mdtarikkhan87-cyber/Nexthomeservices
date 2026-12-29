@@ -44,6 +44,8 @@ await intercept(page);
 
 const text = () => page.locator("body").innerText();
 const retry = () => page.getByRole("button", { name: "Retry" });
+// Next.js always renders its own hidden role="alert" (#__next-route-announcer__); count only the app's alerts.
+const appAlerts = () => page.locator('[role="alert"]:not(#__next-route-announcer__)');
 
 // ---- a section whose first load fails, then recovers ----------------------------------------------------------------
 const sections = [
@@ -59,7 +61,7 @@ for (const s of sections) {
   let body = await text();
   ok(`${s.key}: a failed load says so`, body.includes(`Couldn't load ${s.what}`));
   ok(`${s.key}: a failed load is NOT shown as empty`, !body.includes(s.empty));
-  ok(`${s.key}: the error is announced as an alert`, (await page.getByRole("alert").count()) > 0);
+  ok(`${s.key}: the error is announced as an alert`, (await appAlerts().count()) > 0);
   ok(`${s.key}: there is a Retry button`, (await retry().count()) === 1);
   await page.screenshot({ path: `${SHOTS}/adminerror-${s.key}.png` });
 
@@ -67,7 +69,7 @@ for (const s of sections) {
   await retry().click();
   await page.waitForTimeout(1200);
   body = await text();
-  ok(`${s.key}: Retry recovers (error gone)`, !body.includes("Couldn't load") && (await page.getByRole("alert").count()) === 0);
+  ok(`${s.key}: Retry recovers (error gone)`, !body.includes("Couldn't load") && (await appAlerts().count()) === 0);
   const expected = s.data();
   if (expected) ok(`${s.key}: Retry shows the real data`, body.includes(expected));
 }
