@@ -46,120 +46,120 @@ export default function AdminUsersPage() {
       </p>
 
       <AdminLoadGate load={{ loadState, hasLoaded, reload }} what="users" className="mt-6">
-      {users.length === 0 ? (
-        <EmptyState className="mt-6" title="No users yet" />
-      ) : (
-        // One card per row on laptops. From 1440px, as many columns as fit with
-        // each card at least 30rem wide (2 across on a full-HD monitor); at 1440
-        // only one fits, so nothing changes there.
-        <ul className="mt-6 flex flex-col gap-3 min-[1440px]:grid min-[1440px]:grid-cols-[repeat(auto-fill,minmax(30rem,1fr))] min-[1440px]:items-start">
-          {users.map((user) => (
-            <li
-              key={user.id}
-              className="rounded-[var(--radius-card)] border border-[var(--color-border-hairline)] bg-[var(--color-surface-raised)] p-5 shadow-[var(--elevation-xs)]"
-            >
-              <p className="font-bold text-[var(--color-text-primary)]">{user.name}</p>
-              {user.accountType === "company" && (
-                <p className="u-ui mt-0.5 text-sm text-[var(--color-text-secondary)]">
-                  Company: <span className="font-bold text-[var(--color-text-primary)]">{user.companyName ?? "name not given"}</span>
-                </p>
-              )}
-              <ul className="mt-3 flex flex-col gap-2.5">
-                {user.roles.map((row) => {
-                  const badge = ROLE_STATE_BADGE[row.state];
-                  return (
-                    <li
-                      key={row.role}
-                      className="flex flex-wrap items-center gap-3 rounded-[var(--radius-control)] border border-[var(--color-border-hairline)] px-3.5 py-2.5"
-                    >
-                      <StatusBadge kind={badge.kind} label={badge.label} dense />
-                      <p className="min-w-0 flex-1 font-bold text-[var(--color-text-primary)]">
-                        {ROLE_LABELS[row.role]}
-                      </p>
-                      {row.state === "pending-admin-document-review" ? (
-                        // Document-gated: the only path to Verify/Reject is
-                        // through the review dialog, so an admin can't act
-                        // without the actual document in front of them.
-                        <Button
-                          variant="secondary"
-                          size="dense"
-                          onClick={() =>
-                            setReviewing({ userId: user.id, userName: user.name, role: row.role, mode: "actionable" })
-                          }
-                        >
-                          Review document
-                        </Button>
-                      ) : row.state === "role-verified" ? (
-                        // View-only: the backend's reject route has no state
-                        // restriction, but this UI deliberately doesn't offer
-                        // Reject on an already-verified role from here.
+        {users.length === 0 ? (
+          <EmptyState className="mt-6" title="No users yet" />
+        ) : (
+          // One card per row on laptops. From 1440px, as many columns as fit with
+          // each card at least 30rem wide (2 across on a full-HD monitor); at 1440
+          // only one fits, so nothing changes there.
+          <ul className="mt-6 flex flex-col gap-3 min-[1440px]:grid min-[1440px]:grid-cols-[repeat(auto-fill,minmax(30rem,1fr))] min-[1440px]:items-start">
+            {users.map((user) => (
+              <li
+                key={user.id}
+                className="rounded-[var(--radius-card)] border border-[var(--color-border-hairline)] bg-[var(--color-surface-raised)] p-5 shadow-[var(--elevation-xs)]"
+              >
+                <p className="font-bold text-[var(--color-text-primary)]">{user.name}</p>
+                {user.accountType === "company" && (
+                  <p className="u-ui mt-0.5 text-sm text-[var(--color-text-secondary)]">
+                    Company: <span className="font-bold text-[var(--color-text-primary)]">{user.companyName ?? "name not given"}</span>
+                  </p>
+                )}
+                <ul className="mt-3 flex flex-col gap-2.5">
+                  {user.roles.map((row) => {
+                    const badge = ROLE_STATE_BADGE[row.state];
+                    return (
+                      <li
+                        key={row.role}
+                        className="flex flex-wrap items-center gap-3 rounded-[var(--radius-control)] border border-[var(--color-border-hairline)] px-3.5 py-2.5"
+                      >
+                        <StatusBadge kind={badge.kind} label={badge.label} dense />
+                        <p className="min-w-0 flex-1 font-bold text-[var(--color-text-primary)]">
+                          {ROLE_LABELS[row.role]}
+                        </p>
+                        {row.state === "pending-admin-document-review" ? (
+                          // Document-gated: the only path to Verify/Reject is
+                          // through the review dialog, so an admin can't act
+                          // without the actual document in front of them.
+                          <Button
+                            variant="secondary"
+                            size="dense"
+                            onClick={() =>
+                              setReviewing({ userId: user.id, userName: user.name, role: row.role, mode: "actionable" })
+                            }
+                          >
+                            Review document
+                          </Button>
+                        ) : row.state === "role-verified" ? (
+                          // View-only: the backend's reject route has no state
+                          // restriction, but this UI deliberately doesn't offer
+                          // Reject on an already-verified role from here.
+                          row.hasDocument ? (
+                            <Button
+                              variant="secondary"
+                              size="dense"
+                              onClick={() =>
+                                setReviewing({ userId: user.id, userName: user.name, role: row.role, mode: "verified" })
+                              }
+                            >
+                              Review document
+                            </Button>
+                          ) : (
+                            <p className="text-sm text-[var(--color-text-secondary)]">No document on file</p>
+                          )
+                        ) : // role-added: no standalone Verify any more. A document here, if
+                        // any, is a PRIOR (already-rejected) submission — view-only, and
+                        // deliberately relabeled inside the dialog so it isn't mistaken
+                        // for a new pending one.
                         row.hasDocument ? (
                           <Button
                             variant="secondary"
                             size="dense"
                             onClick={() =>
-                              setReviewing({ userId: user.id, userName: user.name, role: row.role, mode: "verified" })
+                              setReviewing({ userId: user.id, userName: user.name, role: row.role, mode: "previous" })
                             }
                           >
                             Review document
                           </Button>
                         ) : (
-                          <p className="text-sm text-[var(--color-text-secondary)]">No document on file</p>
-                        )
-                      ) : // role-added: no standalone Verify any more. A document here, if
-                      // any, is a PRIOR (already-rejected) submission — view-only, and
-                      // deliberately relabeled inside the dialog so it isn't mistaken
-                      // for a new pending one.
-                      row.hasDocument ? (
-                        <Button
-                          variant="secondary"
-                          size="dense"
-                          onClick={() =>
-                            setReviewing({ userId: user.id, userName: user.name, role: row.role, mode: "previous" })
-                          }
-                        >
-                          Review document
-                        </Button>
-                      ) : (
-                        <p className="text-sm text-[var(--color-text-secondary)]">Waiting for document</p>
-                      )}
-                      {/* Subscription isn't wired to real payments yet — this is the
-                          manual stand-in until Stripe/Paystack exists. Landlord-only,
-                          matching the backend's scoping of subscriptionState. */}
-                      {row.role === "landlord" && (
-                        <>
-                          <StatusBadge
-                            kind={SUBSCRIPTION_BADGE[row.subscriptionState ?? "inactive"].kind}
-                            label={SUBSCRIPTION_BADGE[row.subscriptionState ?? "inactive"].label}
-                            dense
-                          />
-                          {row.subscriptionState === "active" ? (
-                            <Button
-                              variant="destructive"
-                              size="dense"
-                              onClick={() => setSubscriptionAction({ userId: user.id, userName: user.name, activate: false })}
-                            >
-                              Deactivate Subscription
-                            </Button>
-                          ) : (
-                            <Button
-                              variant="secondary"
-                              size="dense"
-                              onClick={() => setSubscriptionAction({ userId: user.id, userName: user.name, activate: true })}
-                            >
-                              Activate Subscription
-                            </Button>
-                          )}
-                        </>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            </li>
-          ))}
-        </ul>
-      )}
+                          <p className="text-sm text-[var(--color-text-secondary)]">Waiting for document</p>
+                        )}
+                        {/* Subscription isn't wired to real payments yet — this is the
+                            manual stand-in until Stripe/Paystack exists. Landlord-only,
+                            matching the backend's scoping of subscriptionState. */}
+                        {row.role === "landlord" && (
+                          <>
+                            <StatusBadge
+                              kind={SUBSCRIPTION_BADGE[row.subscriptionState ?? "inactive"].kind}
+                              label={SUBSCRIPTION_BADGE[row.subscriptionState ?? "inactive"].label}
+                              dense
+                            />
+                            {row.subscriptionState === "active" ? (
+                              <Button
+                                variant="destructive"
+                                size="dense"
+                                onClick={() => setSubscriptionAction({ userId: user.id, userName: user.name, activate: false })}
+                              >
+                                Deactivate Subscription
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="secondary"
+                                size="dense"
+                                onClick={() => setSubscriptionAction({ userId: user.id, userName: user.name, activate: true })}
+                              >
+                                Activate Subscription
+                              </Button>
+                            )}
+                          </>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        )}
       </AdminLoadGate>
 
       {reviewing && (

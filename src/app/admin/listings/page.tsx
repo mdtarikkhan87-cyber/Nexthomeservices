@@ -129,23 +129,23 @@ export default function AdminListingsPage() {
       </div>
 
       <AdminLoadGate load={{ loadState, hasLoaded, reload }} what="listings" className="mt-6">
-      {visible.length === 0 ? (
-        <EmptyState
-          className="mt-6"
-          title={
-            isFiltered
-              ? "No matching listings"
-              : kind === "property"
-                ? "No property listings"
-                : kind === "service"
-                  ? "No service listings"
-                  : "No advertisements"
-          }
-          description={isFiltered ? "Try a different search or status filter." : undefined}
-        />
-      ) : (
-        <ListingRows rows={visible} onReview={setReviewing} />
-      )}
+        {visible.length === 0 ? (
+          <EmptyState
+            className="mt-6"
+            title={
+              isFiltered
+                ? "No matching listings"
+                : kind === "property"
+                  ? "No property listings"
+                  : kind === "service"
+                    ? "No service listings"
+                    : "No advertisements"
+            }
+            description={isFiltered ? "Try a different search or status filter." : undefined}
+          />
+        ) : (
+          <ListingRows rows={visible} onReview={setReviewing} />
+        )}
       </AdminLoadGate>
 
       {reviewing &&
