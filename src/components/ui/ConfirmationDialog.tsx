@@ -14,6 +14,8 @@ export function ConfirmationDialog({
   confirmLabel = "Confirm",
   cancelLabel = "Cancel",
   destructive = true,
+  busy = false,
+  error = null,
   onConfirm,
   onCancel,
 }: {
@@ -23,6 +25,11 @@ export function ConfirmationDialog({
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
+  /** An action is running: both buttons are locked and Escape / a click outside do nothing, so
+      the dialog can't close over a request that is still in flight. */
+  busy?: boolean;
+  /** Why the action failed. Shown inside the dialog, which stays open so the admin can retry. */
+  error?: string | null;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -33,16 +40,21 @@ export function ConfirmationDialog({
   return (
     <AnimatePresence>
       {open && (
-        <Overlay onDismiss={onCancel} labelledBy="confirm-dialog-title" role="alertdialog">
+        <Overlay onDismiss={busy ? () => {} : onCancel} labelledBy="confirm-dialog-title" role="alertdialog">
           <h2 id="confirm-dialog-title" className="text-lg font-bold text-[var(--color-text-primary)]">
             {title}
           </h2>
           <p className="mt-2 text-sm text-[var(--color-text-secondary)]">{description}</p>
+          {error && (
+            <p role="alert" className="mt-3 text-sm font-medium text-[var(--color-status-rejected)]">
+              {error}
+            </p>
+          )}
           <div className="mt-6 flex justify-end gap-3">
-            <Button variant="secondary" size="dense" onClick={onCancel}>
+            <Button variant="secondary" size="dense" disabled={busy} onClick={onCancel}>
               {cancelLabel}
             </Button>
-            <Button variant={destructive ? "destructive" : "primary"} size="dense" onClick={onConfirm}>
+            <Button variant={destructive ? "destructive" : "primary"} size="dense" loading={busy} onClick={onConfirm}>
               {confirmLabel}
             </Button>
           </div>
