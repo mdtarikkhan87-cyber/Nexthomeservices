@@ -270,26 +270,30 @@ one file, `src/lib/payment-plans.js` (each constant is named `PLACEHOLDER_*`). T
 Terms (sections 4 and 5) live in `src/lib/billing.js` as pure functions (no database, no clock), which
 is what makes them testable at every day boundary.
 
-| | Free | Monthly | Annual |
+**There is no free tier** (PRD §6.5, confirmed by the client 2026-12-30): a landlord without an active
+plan (paid, or an admin comp) has 0 listing slots (`NO_PLAN_SLOTS`), for every landlord account.
+
+| | No plan | Monthly | Annual |
 |---|---|---|---|
-| Price | ₦0 | ₦5,000 (`PLACEHOLDER_MONTHLY_PRICE_KOBO`) | ₦50,000 = 10 months' price for 12 (`PLACEHOLDER_ANNUAL_MONTHS_CHARGED`) |
-| Listing slots per rolling 28 days | 1 (`PLACEHOLDER_FREE_SLOTS`; 0 restores "no free tier") | 5 | 5 |
+| Price | — | ₦5,000 (`PLACEHOLDER_MONTHLY_PRICE_KOBO`) | ₦50,000 = 10 months' price for 12 (`PLACEHOLDER_ANNUAL_MONTHS_CHARGED`) |
+| Listing slots per rolling 28 days | 0 (`POST /listings` answers `403 PLAN_REQUIRED`) | 5 | 5 |
 | Length | — | 30 days | 365 days |
-| Cancel / downgrade | — | yes | **no** (API refuses, no refund path) |
+| Cancel | — | yes | **no** (API refuses, no refund path) |
 
 **One permission field.** A confirmed payment sets `UserRole.subscriptionState = 'active'` on the
 landlord role, the same field the admin comp sets, so everything that already reads it is unchanged.
 A paid period also stamps `UserRole.subscriptionExpiresAt`; an admin comp leaves it `NULL` (no end),
 so a comp is never shortened or reverted by a payment or a lapse. When a paid period ends the role
-reverts to `inactive` (the free tier): `lib/subscription-settle.js` does this on every read that
+reverts to `inactive` (no plan, so no new listings; existing ones stay): `lib/subscription-settle.js` does this on every read that
 matters (login, refresh, `/auth/me`, listing creation, the payments routes, the admin user list), and
 `scripts/expire-subscriptions.js` sweeps the rest (dry run by default; `--execute`; a non-local
 database also needs `--allow-remote-database`).
 
 **Listing allowance.** `POST /listings` counts the landlord's listings created in the last 28 days
 (rejected ones don't count) against their slots, under a per-user advisory lock, and answers
-`403 LISTING_ALLOWANCE_REACHED` with the allowance. Over-allowance listings are never deleted; the
-account just can't add more. Free = 1, paid plan = its slots, admin comp = the paid-plan slots.
+`403 LISTING_ALLOWANCE_REACHED` with the allowance; with no active plan at all it answers
+`403 PLAN_REQUIRED`. Over-allowance listings are never deleted; the account just can't add more.
+No plan = 0, paid plan = its slots, admin comp = the paid-plan slots.
 
 **Contract and cancellation.** The contract starts when OUR server confirms the payment. For 3 days
 from then (`CANCELLATION_WINDOW_DAYS`) `POST /payments/subscription/cancel` cancels it, ends access
@@ -298,8 +302,8 @@ confirmation (a started day counts as a day: 23h59m = 1 day, 24h01m = 2, exactly
 72h00m00s is still inside the window, 72h00m01s is not) and the flat fee is
 `PLACEHOLDER_CANCELLATION_FEE_KOBO`. Afterwards there is no refund (the plan runs to its end and
 never renews). Already-ended plans: 409, no refund. Annual: 409 `annual_not_cancellable`.
-`POST /payments/subscription/downgrade {plan:"free"}` records a downgrade for the period end (no
-refund). Buying a plan while one runs is refused, except an **upgrade** (monthly to annual), which is
+`POST /payments/subscription/downgrade {plan}` records a downgrade to a lower PAID plan for the
+period end (no refund); there is no free tier to drop to, so with today's two plans nothing qualifies. Buying a plan while one runs is refused, except an **upgrade** (monthly to annual), which is
 charged `annual price − credit for the unused days of the current plan`; the quote is stored with the
 payment, and a payment whose situation changed before it was confirmed is refunded in full
 (`stale_upgrade` / `stale_purchase`) rather than misapplied.

@@ -193,6 +193,14 @@ router.post(
     });
     if (created.blocked) {
       const a = created.blocked;
+      // No active plan (paid or admin comp) means no slots at all: there is no free tier (PRD 6.5).
+      if (a.slots === 0) {
+        return res.status(403).json({
+          code: "PLAN_REQUIRED",
+          message: "You need an active plan to post a listing. Choose the Monthly or Annual plan to get started.",
+          allowance: a,
+        });
+      }
       return res.status(403).json({
         code: "LISTING_ALLOWANCE_REACHED",
         message: `You have used all ${a.slots} of your listing slot${a.slots === 1 ? "" : "s"} for the last ${a.windowDays} days. A slot frees up ${a.windowDays} days after its listing was posted, or you can upgrade your plan.`,

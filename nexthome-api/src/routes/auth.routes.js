@@ -274,7 +274,7 @@ router.post(
 
     const { email, password } = req.body;
 
-    // A paid period that has run out reverts to the free tier before the roles are read.
+    // A paid period that has run out ends access (no free tier) before the roles are read.
     await settleExpiredSubscriptions();
     const user = await prisma.user.findUnique({
       where: { email },

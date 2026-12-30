@@ -70,7 +70,7 @@ export function LiveUpdates() {
     } else if (role === "landlord" && e.subscriptionState === "active") {
       notify({ role, kind: "subscription", title: "Subscription activated", body: "Your landlord plan is active — you can post more listings.", href: "/dashboard/subscription", status: "success" });
     } else if (role === "landlord" && e.subscriptionState === "inactive") {
-      notify({ role, kind: "subscription", title: "Plan ended", body: "Your paid landlord plan is no longer active. You’re on the free plan.", href: "/dashboard/subscription", status: "pending" });
+      notify({ role, kind: "subscription", title: "Plan ended", body: "Your landlord plan is no longer active. Choose a plan to post new listings; the ones you’ve posted stay.", href: "/dashboard/subscription", status: "pending" });
     }
   });
 

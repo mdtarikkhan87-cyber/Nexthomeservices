@@ -1,5 +1,5 @@
 // LOCAL ONLY. Price/number overflow handling on GET /listings (filters) and POST/PATCH /listings (writes).
-import { call, ok, done, section, newLandlord, addListing, listingBody, prisma } from "./subhelpers.mjs";
+import { call, ok, done, section, newLandlord, compLandlord, addListing, listingBody, prisma } from "./subhelpers.mjs";
 
 const MAX = 2147483647;
 const get = (q) => call("GET", "/listings" + (q ? "?" + q : ""));
@@ -36,7 +36,7 @@ ok("min+max range still filters", (await get(`minPrice=${mid}&maxPrice=${mid}`))
 ok("minPrice=0 returns everything", (await get("minPrice=0")).json.pagination.total === total);
 
 section("writes: a too-large number is a 400 with a readable message, never a 500");
-const L = await newLandlord("ovf");
+const L = await compLandlord(await newLandlord("ovf")); // no free tier: posting needs plan access
 const good = await addListing(L, 1);
 ok("normal listing still creates (201)", good.status === 201, `status=${good.status} ${JSON.stringify(good.json).slice(0, 120)}`);
 const id = good.json?.id ?? good.json?.listing?.id;
@@ -45,7 +45,7 @@ for (const [field, val] of [["price", MAX + 1], ["price", 999999999999], ["bedro
   const msg = r.json?.errors?.find((e) => e.path === field)?.msg ?? "";
   ok(`POST ${field}=${val} -> 400 with message`, r.status === 400 && /too large/i.test(msg), `status=${r.status} msg="${msg}"`);
 }
-const L2 = await newLandlord("ovf2");
+const L2 = await compLandlord(await newLandlord("ovf2"));
 const nan = await call("POST", "/listings", { token: L2.token, body: { ...listingBody(5), price: "abc" } });
 const nanMsg = nan.json?.errors?.find((e) => e.path === "price")?.msg ?? "";
 ok("POST price='abc' -> 400 and NOT labelled 'too large'", nan.status === 400 && nanMsg && !/too large/i.test(nanMsg), `msg="${nanMsg}"`);
@@ -63,7 +63,7 @@ if (id) {
 }
 const sharedBase = { ...listingBody(4), occupancyType: "shared" };
 const sharedOk = (over = {}) => ({ totalRooms: 2, bathroomType: "shared_bath", kitchenShared: true, maxOccupantsPerRoom: 2, rentPerRoom: 100000, rooms: ["Room A", "Room B"], ...over });
-const L3 = await newLandlord("ovf3");
+const L3 = await compLandlord(await newLandlord("ovf3"));
 const sOk = await call("POST", "/listings", { token: L3.token, body: { ...sharedBase, shared: sharedOk() } });
 ok("shared listing with normal numbers still creates (201)", sOk.status === 201, `status=${sOk.status} ${JSON.stringify(sOk.json).slice(0, 140)}`);
 for (const [k, v] of [["rentPerRoom", MAX + 1], ["totalRooms", 99999999999], ["maxOccupantsPerRoom", MAX + 1]]) {

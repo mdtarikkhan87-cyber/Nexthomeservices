@@ -2,8 +2,9 @@ const { Prisma } = require("@prisma/client");
 const prisma = require("./prisma");
 const { publishRoleChange, ACTOR } = require("./realtime");
 
-// "AT THE END OF A PAID PERIOD THE ACCOUNT REVERTS TO THE FREE TIER" (Terms 5.3), with no job
-// that has to be running for it to be true.
+// At the end of a paid period the account's access ends (Terms 5.3; there is no free tier to fall
+// back to, PRD 6.5, so it simply has no plan until it pays again), with no job that has to be
+// running for it to be true. Listings already posted are not touched.
 //
 // A landlord's access is the role's `subscriptionState` ("active" / "inactive"), the SAME field an
 // admin comp sets, and every existing check reads it. A PAID period additionally stamps

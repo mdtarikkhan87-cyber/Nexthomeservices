@@ -51,6 +51,12 @@ export const newLandlord = async (label) => {
   const login = await call("POST", "/auth/login", { body: { email, password: "password123" } });
   return { user, email, token: login.json.accessToken, id: user.id };
 };
+/** Gives the landlord plan access exactly as the admin "Activate subscription" button does (active, no end date).
+ *  There is no free tier, so a test that needs a landlord to post listings, but isn't about billing, uses this. */
+export const compLandlord = async (acct) => {
+  await prisma.userRole.update({ where: { userId_role: { userId: acct.id, role: "landlord" } }, data: { subscriptionState: "active", subscriptionExpiresAt: null } });
+  return acct;
+};
 export const login = async (email) => (await call("POST", "/auth/login", { body: { email, password: "password123" } })).json.accessToken;
 
 /** initialize + confirm by signed webhook. Returns { init, ref, confirm }. */

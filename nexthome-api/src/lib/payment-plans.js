@@ -6,11 +6,12 @@
 //
 // Money is in KOBO (1 naira = 100 kobo), which is what Paystack expects.
 
-// ---- Free ("basic service", Terms 5.3) -------------------------------------------------------
-// PLACEHOLDER. PRD section 6.5 says "no free listing tier"; the Terms (4.2, 5.3) and the phase 1
-// brief describe a basic service with one ad. Set this to 0 to go back to "a subscription is
-// required before the first listing".
-const PLACEHOLDER_FREE_SLOTS = 1;
+// ---- No free tier (PRD section 6.5; confirmed by the client 2026-12-30) -----------------------
+// A landlord can post listings only while their plan is active: a paid Monthly/Annual plan, or an
+// admin comp. Without one they have NO listing slots, and POST /listings answers PLAN_REQUIRED.
+// This applies to every landlord account. (The Terms' "basic service" wording in 4.2/5.3 is the
+// client's to review; it is not implemented as a plan.)
+const NO_PLAN_SLOTS = 0;
 
 // ---- Paid monthly ----------------------------------------------------------------------------
 const PLACEHOLDER_MONTHLY_PRICE_KOBO = 500000; // PLACEHOLDER: ₦5,000 per month.
@@ -61,7 +62,6 @@ const PLANS = {
   },
 };
 
-const FREE_PLAN = { key: "free", label: "Free", slots: PLACEHOLDER_FREE_SLOTS, rank: 0 };
 const DEFAULT_PLAN = "monthly";
 
 // ---- Add-ons: bought per ad, on top of a plan (Terms 4.3) -------------------------------------
@@ -90,9 +90,8 @@ module.exports = {
   ADDONS,
   PLACEHOLDER_BOLD_PRICE_KOBO,
   PLACEHOLDER_BOLD_DAYS,
-  FREE_PLAN,
+  NO_PLAN_SLOTS,
   DEFAULT_PLAN,
-  PLACEHOLDER_FREE_SLOTS,
   PLACEHOLDER_MONTHLY_PRICE_KOBO,
   PLACEHOLDER_MONTHLY_SLOTS,
   PLACEHOLDER_ANNUAL_PRICE_KOBO,

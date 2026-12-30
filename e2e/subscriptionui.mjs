@@ -1,7 +1,7 @@
 // Browser check of the Upgrade page and its entry points. Web :3000, API :4000 (API_PORT=4000), LOCAL db, Paystack TEST mode.
 import { createRequire } from "node:module";
 import fs from "node:fs";
-import { ok, done, section, call, prisma, newLandlord, pay, signed, chargeSuccess, subOf, addListing } from "../nexthome-api/tests/subhelpers.mjs";
+import { ok, done, section, call, prisma, newLandlord, compLandlord, pay, signed, chargeSuccess, subOf, addListing } from "../nexthome-api/tests/subhelpers.mjs";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
 const WEB = "http://localhost:3000";
@@ -23,20 +23,20 @@ const open = async (acct, viewport = { width: 1280, height: 900 }) => {
 };
 const text = (page) => page.locator("body").innerText();
 
-section("1. My account → Upgrade (free landlord)");
+section("1. My account → Choose a plan (landlord with no plan: there is no free tier)");
 const x = await newLandlord("ui1");
 let page = await open(x);
 await page.goto(WEB + "/account", { waitUntil: "networkidle" });
 let body = await text(page);
-ok("My account shows the landlord on the Free plan, with an Upgrade button", /Free plan/.test(body) && (await page.getByRole("button", { name: "Upgrade" }).count()) === 1);
-await page.getByRole("button", { name: "Upgrade" }).click();
+ok("My account shows the landlord with No plan and a 'Choose a plan' button (no 'Free plan' anywhere)", /No plan/.test(body) && !/Free plan/.test(body) && (await page.getByRole("button", { name: "Choose a plan" }).count()) === 1);
+await page.getByRole("button", { name: "Choose a plan" }).click();
 await page.waitForURL(/\/dashboard\/subscription/);
 await page.getByRole("heading", { name: "Upgrade your plan" }).waitFor();
-await page.getByText("0 of 1 used").waitFor();
+await page.getByText("No plan yet").waitFor();
 body = await text(page);
-ok("the Upgrade page: Free plan, 0 of 1 slots used, monthly ₦5,000 and annual ₦50,000 with 5 slots", /Free plan/.test(body) && /₦5,000/.test(body) && /₦50,000/.test(body) && (body.match(/5 listing slots/g) ?? []).length === 2);
-ok("no 'no free tier' wording left on the page", !/no free listing tier|There is no free tier/i.test(body));
-ok("Subscribe buttons show the price; there is no cancel section for a free account", (await page.getByRole("button", { name: "Subscribe for ₦5,000" }).count()) === 1 && (await page.getByRole("button", { name: "Subscribe for ₦50,000" }).count()) === 1 && !/Cancel or downgrade/.test(body));
+ok("the plans page: No plan yet, a plan is needed to post, ONLY monthly ₦5,000 and annual ₦50,000 with 5 slots", /You need a plan before you can post a listing/.test(body) && /₦5,000/.test(body) && /₦50,000/.test(body) && (body.match(/5 listing slots/g) ?? []).length === 2);
+ok("no Free plan card, no ₦0 price, no slot meter for an account with no plan", !/₦0\b/.test(body) && !/Free plan|Your current plan/.test(body) && !/of 0 used/.test(body));
+ok("Subscribe buttons show the price; there is no cancel section for a free account", (await page.getByRole("button", { name: "Subscribe for ₦5,000" }).count()) === 1 && (await page.getByRole("button", { name: "Subscribe for ₦50,000" }).count()) === 1 && !/Cancel your plan/.test(body));
 const mail = await page.getByRole("link", { name: /admin@next-homeservices.com/ }).getAttribute("href");
 ok("Branded Ads / Managed Service is a plain Contact-us mailto link", mail?.startsWith("mailto:admin@next-homeservices.com"));
 await page.screenshot({ path: SHOTS + "/sub-free-desktop.png", fullPage: true });
@@ -57,7 +57,7 @@ await page.goto(WEB + `/dashboard/subscription?reference=${pending.reference}`, 
 await page.getByText(/Payment received/).waitFor({ timeout: 20000 });
 ok("(phase 2) the old ?reference= link is passed on to the new return page", /\/dashboard\/subscription\/return\?reference=/.test(page.url()));
 await page.goto(WEB + "/dashboard/subscription", { waitUntil: "networkidle" });
-await page.getByRole("heading", { name: "Cancel or downgrade" }).waitFor({ timeout: 15000 });
+await page.getByRole("heading", { name: "Cancel your plan" }).waitFor({ timeout: 15000 });
 body = await text(page);
 ok("'Payment received' banner and the Monthly plan with its end date", /Monthly plan/.test(body) && /Runs until/.test(body));
 ok("the plans page address has no reference", !/reference=/.test(page.url()));
@@ -69,7 +69,7 @@ await page.screenshot({ path: SHOTS + "/sub-monthly-desktop.png", fullPage: true
 const acct = await page.goto(WEB + "/account", { waitUntil: "networkidle" });
 ok("My account now shows 'Paid plan'", /Paid plan/.test(await text(page)));
 await page.goto(WEB + "/dashboard/subscription", { waitUntil: "networkidle" });
-await page.getByRole("heading", { name: "Cancel or downgrade" }).waitFor();
+await page.getByRole("heading", { name: "Cancel your plan" }).waitFor();
 
 section("4. Cancelling: a confirmation that names the consequence");
 await page.getByRole("button", { name: "Cancel my subscription" }).click();
@@ -85,7 +85,7 @@ await page.getByRole("alertdialog").getByRole("button", { name: "Yes, cancel" })
 await page.getByText(/Your subscription is cancelled/).waitFor({ timeout: 15000 });
 await page.getByRole("heading", { name: "Your refunds" }).waitFor({ timeout: 15000 });
 body = await text(page);
-ok("cancelled: Free plan again, the refund is listed with an honest status", /Free plan/.test(body) && /Your refunds/i.test(body) && /₦4,333\.33/.test(body) && /Problem|On its way/.test(body));
+ok("cancelled: no plan again, the refund is listed with an honest status", /No plan yet/.test(body) && !/Free plan/.test(body) && /Your refunds/i.test(body) && /₦4,333\.33/.test(body) && /Problem|On its way/.test(body));
 ok("server agrees (cancelled, refund row)", (await subOf(x.id)).status === "cancelled" && (await prisma.refund.count({ where: { userId: x.id } })) === 1);
 await page.screenshot({ path: SHOTS + "/sub-cancelled-desktop.png", fullPage: true });
 await page.context().close();
@@ -103,18 +103,15 @@ ok("other plans can't be bought: monthly shows why instead of a button", !/Subsc
 await page.screenshot({ path: SHOTS + "/sub-annual-desktop.png", fullPage: true });
 await page.context().close();
 
-section("6. Downgrade (monthly → free at period end)");
+section("6. Monthly plan: no 'Downgrade to Free' (there is no free tier)");
 const z = await newLandlord("ui3");
 await pay(z, "monthly");
 page = await open(z);
 await page.goto(WEB + "/dashboard/subscription", { waitUntil: "networkidle" });
-await page.getByRole("button", { name: "Downgrade at the end of this period" }).click();
-const d2 = page.getByRole("alertdialog");
-ok("dialog: no refund, keeps plan until the period end", /no refund/i.test(await d2.innerText()));
-await d2.getByRole("button", { name: "Downgrade at period end" }).click();
-await page.getByText(/No refund is due/).waitFor({ timeout: 15000 });
+await page.getByRole("heading", { name: "Cancel your plan" }).waitFor({ timeout: 15000 });
 body = await text(page);
-ok("page now says when you'll move to Free; downgrade button gone", /You’ll move to the Free plan on/.test(body) && (await page.getByRole("button", { name: "Downgrade at the end of this period" }).count()) === 0);
+ok("no Downgrade button and no Free plan card", (await page.getByRole("button", { name: /Downgrade/ }).count()) === 0 && !/Free plan|₦0\b/.test(body));
+ok("says what happens at the end: no new listings until you pay again, existing ones stay", /can’t post new listings until you pay again/.test(body) && /Listings you’ve posted stay/.test(body));
 await page.context().close();
 
 section("7. Posting a listing: the wizard follows the allowance");
@@ -139,20 +136,26 @@ const wizard = async (acct) => {
 };
 const w = await newLandlord("ui4");
 let wp = await wizard(w);
+ok("a landlord with no plan is told up front, on the wizard, that posting needs a plan", /You need a plan to post a listing/.test(await text(wp)));
 await wp.getByRole("button", { name: "Submit for review" }).click();
-await wp.getByRole("heading", { name: "Listing submitted" }).waitFor({ timeout: 20000 });
-ok("a FREE landlord (no subscription) can post their first listing from the wizard", (await prisma.listing.count({ where: { landlordId: w.id } })) === 1);
+await wp.getByRole("heading", { name: "Choose a plan to post your listing" }).waitFor({ timeout: 20000 });
+body = await text(wp);
+ok("submitting with no plan is declined with a clear reason; draft kept; NOTHING created", /You need an active plan \(Monthly or Annual\)/.test(body) && /kept as a draft/.test(body) && (await prisma.listing.count({ where: { landlordId: w.id } })) === 0);
+await wp.getByRole("button", { name: "Choose a plan" }).click();
+await wp.waitForURL(/\/dashboard\/subscription/);
+ok("…and 'Choose a plan' goes to the plans page", true);
 await wp.context().close();
-const v = await newLandlord("ui5");
-await addListing(v, 1);
+const v = await compLandlord(await newLandlord("ui5")); // plan access: 5 slots
+for (let n = 1; n <= 5; n++) await addListing(v, n);
 wp = await wizard(v);
+ok("a landlord WITH a plan sees no 'needs a plan' banner", !/You need a plan to post a listing/.test(await text(wp)));
 await wp.getByRole("button", { name: "Submit for review" }).click();
 await wp.getByRole("heading", { name: "You’ve used your listing slots" }).waitFor({ timeout: 20000 });
 body = await text(wp);
-ok("the second listing on the free plan is declined with a clear reason; draft kept; nothing created", /all 1 of your listing slot/.test(body) && (await prisma.listing.count({ where: { landlordId: v.id } })) === 1);
+ok("a sixth listing on a 5-slot plan is declined with a clear reason; draft kept; nothing created", /all 5 of your listing slots/.test(body) && (await prisma.listing.count({ where: { landlordId: v.id } })) === 5);
 await wp.getByRole("button", { name: "See plans and upgrade" }).click();
 await wp.waitForURL(/\/dashboard\/subscription/);
-ok("…and 'See plans and upgrade' goes to the Upgrade page", true);
+ok("…and 'See plans and upgrade' goes to the plans page", true);
 await wp.context().close();
 
 section("8. Responsive: tablet and phone have no sideways scroll");

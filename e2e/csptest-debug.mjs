@@ -1,6 +1,6 @@
 // Tours the real site in Chrome against the production-mode build and fails on ANY CSP violation.
 import { createRequire } from "node:module";
-import { ok, done, section, call, newLandlord, login } from "../nexthome-api/tests/subhelpers.mjs";
+import { ok, done, section, call, newLandlord, compLandlord, login } from "../nexthome-api/tests/subhelpers.mjs";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
 const WEB = "http://localhost:3000";
@@ -35,7 +35,7 @@ for (const p of ["/", "/search", first ? `/listings/${first.id}` : "/search", "/
 await page.context().close();
 
 section("3. Landlord: dashboard, messages (socket), posting with a photo, Upgrade page, checkout redirect");
-const L = await newLandlord("csp1");
+const L = await compLandlord(await newLandlord("csp1")); // no free tier: posting needs plan access
 page = await open();
 await uiLogin(page, L.email);
 for (const p of ["/dashboard", "/dashboard/listings", "/dashboard/messages", "/dashboard/notifications", "/account"]) await visit(page, p);

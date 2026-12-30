@@ -1,61 +1,64 @@
 // Phase 1, part 2: listing allowance (rolling 28 days), expiry/lapse, REAL Paystack test-mode refunds, refund webhooks, retry, purge, expiry script.
 // LOCAL ONLY. Fresh API on :4001 (rate limit).
 import { spawnSync } from "node:child_process";
-import { ok, done, section, call, prisma, DAY, HOUR, MIN, SECRET, API_DIR, DB_URL, newLandlord, login, pay, signed, chargeSuccess, refundEvent, subOf, roleOf, ageContract, overview, addListing } from "./subhelpers.mjs";
+import { ok, done, section, call, prisma, DAY, HOUR, MIN, SECRET, API_DIR, DB_URL, newLandlord, compLandlord, login, pay, signed, chargeSuccess, refundEvent, subOf, roleOf, ageContract, overview, addListing } from "./subhelpers.mjs";
 
 const MONTHLY = 500000;
 const mine = async (acct) => (await call("GET", "/listings/mine", { token: acct.token })).json;
 
-section("1. Free tier: one listing slot, enforced on the server");
+section("1. No free tier: a verified landlord without a plan can't post any listing");
 const a = await newLandlord("a");
 const l1 = await addListing(a, 1);
-ok("a free landlord can post their first listing (201)", l1.status === 201, `${l1.status} ${JSON.stringify(l1.json).slice(0, 150)}`);
-const l2 = await addListing(a, 2);
-ok("the second is refused: 403 LISTING_ALLOWANCE_REACHED with the allowance", l2.status === 403 && l2.json.code === "LISTING_ALLOWANCE_REACHED" && l2.json.allowance.slots === 1 && l2.json.allowance.used === 1 && l2.json.allowance.remaining === 0, JSON.stringify(l2.json).slice(0, 250));
-
+ok("the FIRST listing is refused: 403 PLAN_REQUIRED, 0 slots", l1.status === 403 && l1.json.code === "PLAN_REQUIRED" && l1.json.allowance.slots === 0 && l1.json.allowance.remaining === 0 && /active plan/.test(l1.json.message), `${l1.status} ${JSON.stringify(l1.json).slice(0, 200)}`);
+ok("…and nothing was created", (await prisma.listing.count({ where: { landlordId: a.id } })) === 0);
 const ova = await overview(a);
-ok("overview allowance = 1/1 used, 0 remaining, window 28 days", ova.allowance.slots === 1 && ova.allowance.used === 1 && ova.allowance.remaining === 0 && ova.allowance.windowDays === 28);
+ok("overview allowance = 0 slots, 0 used, tier none, window 28 days", ova.allowance.slots === 0 && ova.allowance.used === 0 && ova.allowance.remaining === 0 && ova.allowance.tier === "none" && ova.allowance.windowDays === 28);
+await pay(a, "monthly");
+const l1b = await addListing(a, 1);
+ok("once a plan is paid for, the same landlord can post (201)", l1b.status === 201, `${l1b.status} ${JSON.stringify(l1b.json).slice(0, 150)}`);
 
-section("2. Concurrency: eight simultaneous posts on one free slot");
+section("2. Concurrency: eight simultaneous posts on a plan's five slots");
 const b = await newLandlord("b");
+await pay(b, "monthly");
 const burst = await Promise.all(Array.from({ length: 8 }, (_, n) => addListing(b, n + 1)));
 const created = burst.filter((r) => r.status === 201).length, blocked = burst.filter((r) => r.status === 403).length;
-ok("exactly ONE is created, the other seven are blocked", created === 1 && blocked === 7 && (await prisma.listing.count({ where: { landlordId: b.id } })) === 1, `201×${created}, 403×${blocked}, other: ${burst.filter((r) => ![201, 403].includes(r.status)).map((r) => r.status)}`);
+ok("exactly FIVE are created, the other three are blocked", created === 5 && blocked === 3 && (await prisma.listing.count({ where: { landlordId: b.id } })) === 5, `201×${created}, 403×${blocked}, other: ${burst.filter((r) => ![201, 403].includes(r.status)).map((r) => r.status)}`);
 
 section("3. Paid tier: five slots; upgrade and downgrade change the allowance by what is used");
 const c = await newLandlord("c");
-await addListing(c, 1); // uses the free slot
 const pc = await pay(c, "monthly");
-ok("after paying, 5 slots with 1 already used → 4 left (the free listing counts)", pc.confirm.json.outcome === "confirmed" && (await overview(c)).allowance.remaining === 4, JSON.stringify((await overview(c)).allowance));
+await addListing(c, 1);
+ok("after paying, 5 slots; with 1 posted → 4 left", pc.confirm.json.outcome === "confirmed" && (await overview(c)).allowance.remaining === 4, JSON.stringify((await overview(c)).allowance));
 const more = [];
 for (let n = 2; n <= 6; n++) more.push((await addListing(c, n)).status);
 ok("posts 2–5 succeed and the 6th is refused", JSON.stringify(more) === JSON.stringify([201, 201, 201, 201, 403]), JSON.stringify(more));
 ok("five listings exist", (await prisma.listing.count({ where: { landlordId: c.id } })) === 5);
 
-section("4. Lapse: the plan ends, the account reverts to free, nothing is deleted");
+section("4. Lapse: the plan ends, the account has no plan, nothing is deleted");
 // the paid period ends
 await ageContract(c.id, 31 * DAY);
 const meC = await call("GET", "/auth/me", { token: c.token });
 ok("the next read of the account shows it back on inactive (no job needed)", meC.json.roles.find((r) => r.role === "landlord").subscriptionState === "inactive");
 ok("subscription row status is expired; expiry cleared", (await subOf(c.id)).status === "expired" && (await roleOf(c.id)).subscriptionExpiresAt === null);
 const over = await addListing(c, 7);
-ok("over the new allowance (1) the account can't add: 403", over.status === 403 && over.json.code === "LISTING_ALLOWANCE_REACHED" && over.json.allowance.slots === 1 && over.json.allowance.used === 5, JSON.stringify(over.json.allowance));
+ok("with no plan the account can't add: 403 PLAN_REQUIRED (0 slots)", over.status === 403 && over.json.code === "PLAN_REQUIRED" && over.json.allowance.slots === 0 && over.json.allowance.used === 5, JSON.stringify(over.json.allowance));
 ok("…but its 5 existing listings are NOT deleted", (await prisma.listing.count({ where: { landlordId: c.id } })) === 5 && (await mine(c)).length === 5);
 const rePay = await pay(c, "monthly");
 ok("paying again (renewing after it ended) starts a fresh 30 days", rePay.confirm.json.outcome === "confirmed" && (await subOf(c.id)).status === "active" && (await roleOf(c.id)).subscriptionState === "active");
 
 section("5. Rolling 28-day window, from each listing's creation date");
-const d = await newLandlord("d");
-const d1 = await addListing(d, 1);
-ok("first listing posted", d1.status === 201);
-const lid = d1.json.id ?? d1.json.listing?.id;
+const d = await compLandlord(await newLandlord("d")); // 5 slots, no end date
+const dPosts = [];
+for (let n = 1; n <= 5; n++) dPosts.push((await addListing(d, n)).status);
+ok("five listings posted (all slots used)", JSON.stringify(dPosts) === JSON.stringify([201, 201, 201, 201, 201]), JSON.stringify(dPosts));
 const setCreated = (ms) => prisma.listing.updateMany({ where: { landlordId: d.id }, data: { createdAt: new Date(Date.now() - ms) } });
 await setCreated(27 * DAY + 23 * HOUR);
-ok("a listing 27d23h old still holds the slot", (await addListing(d, 2)).status === 403);
+const held = await addListing(d, 6);
+ok("listings 27d23h old still hold their slots", held.status === 403 && held.json.code === "LISTING_ALLOWANCE_REACHED", `${held.status} ${held.json?.code}`);
 await setCreated(28 * DAY + HOUR);
-const after = await addListing(d, 3);
-ok("28d1h old: the slot has freed; the account can post again", after.status === 201, `${after.status}`);
-ok("…and old listings are still there, not deleted", (await prisma.listing.count({ where: { landlordId: d.id } })) === 2);
+const after = await addListing(d, 7);
+ok("28d1h old: the slots have freed; the account can post again", after.status === 201, `${after.status}`);
+ok("…and old listings are still there, not deleted", (await prisma.listing.count({ where: { landlordId: d.id } })) === 6);
 
 section("6. Admin comp landlords");
 const adminTok = await login("admin@demo.test");
@@ -157,7 +160,7 @@ await pay(f, "monthly");
 await prisma.userRole.update({ where: { userId_role: { userId: f.id, role: "landlord" } }, data: { subscriptionExpiresAt: new Date(Date.now() - HOUR) } });
 const run = (...args) => spawnSync("node", ["scripts/expire-subscriptions.js", ...args], { cwd: API_DIR, env: { ...process.env, DATABASE_URL: DB_URL }, encoding: "utf8", timeout: 60000 });
 const dry = run();
-ok("dry run counts but changes nothing", dry.status === 0 && /would revert to the free tier: [1-9]/.test(dry.stdout) && (await roleOf(f.id)).subscriptionState === "active", dry.stdout.split("\n").slice(-3).join(" | "));
+ok("dry run counts but changes nothing", dry.status === 0 && /would end access \(paid period over\): [1-9]/.test(dry.stdout) && (await roleOf(f.id)).subscriptionState === "active", dry.stdout.split("\n").slice(-3).join(" | "));
 const ex = run("--execute");
 ok("--execute on the local DB reverts it", ex.status === 0 && (await roleOf(f.id)).subscriptionState === "inactive" && (await roleOf(f.id)).subscriptionExpiresAt === null, ex.stdout.split("\n").slice(-2).join(" | "));
 ok("…the admin comps (seeded landlord, e) were not touched", (await prisma.userRole.findUnique({ where: { id: comp.id } })).subscriptionState === "active" && (await roleOf(e.id)).subscriptionState === "active");

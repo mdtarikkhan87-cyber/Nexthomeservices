@@ -1,12 +1,12 @@
 const prisma = require("./prisma");
 const { slotsFor, allowanceFrom, isRunning } = require("./billing");
-const { ALLOWANCE_WINDOW_DAYS, PLANS, FREE_PLAN } = require("./payment-plans");
+const { ALLOWANCE_WINDOW_DAYS, PLANS } = require("./payment-plans");
 
 // How many property listings may this landlord post right now, and how many have they used?
 // The rules are in lib/billing.js; this only gathers the facts.
 //
 //   * Access comes from the landlord role's `subscriptionState`, whoever set it (a confirmed
-//     payment or an admin comp): "active" gets the paid allowance, anything else the free one.
+//     payment or an admin comp): "active" gets the paid allowance, anything else gets none (no free tier).
 //   * A listing uses a slot for ALLOWANCE_WINDOW_DAYS (28) from its own creation date. A listing
 //     an admin rejected does not use a slot.
 //   * Only property listings count today: the subscription (and so the allowance) exists for the
@@ -22,7 +22,7 @@ async function getListingAllowance(userId, { now = new Date(), db = prisma } = {
   const slots = slotsFor({ roleActive, sub, now });
   const a = allowanceFrom({ slots, listingCreatedAts: listings.map((l) => l.createdAt), now });
   const paid = roleActive && isRunning(sub, now) ? PLANS[sub.plan] : null;
-  return { ...a, windowDays: ALLOWANCE_WINDOW_DAYS, tier: paid ? paid.key : roleActive ? "comp" : FREE_PLAN.key };
+  return { ...a, windowDays: ALLOWANCE_WINDOW_DAYS, tier: paid ? paid.key : roleActive ? "comp" : "none" };
 }
 
 module.exports = { getListingAllowance };

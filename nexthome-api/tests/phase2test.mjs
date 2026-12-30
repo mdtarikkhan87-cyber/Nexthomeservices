@@ -1,6 +1,6 @@
 // Phase 2 backend: response rate from real conversation data, exclusion + recovery, the Boosted exemption,
 // Bold purchase (add-on payment) incl. stale refunds, ranking in search, and Renew. LOCAL ONLY (API :4001, nexthome_deltest).
-import { call, prisma, ok, done, section, signed, chargeSuccess, newLandlord, pay, addListing, overview, subOf, roleOf, DAY, HOUR, MIN, BASE } from "./subhelpers.mjs";
+import { call, prisma, ok, done, section, signed, chargeSuccess, newLandlord, compLandlord, pay, addListing, overview, subOf, roleOf, ageContract, DAY, HOUR, MIN, BASE } from "./subhelpers.mjs";
 
 const stamp = String(Date.now()).slice(-6);
 let tn = 0;
@@ -108,8 +108,10 @@ ok("RECOVERY BY TIME: once the ignored enquiries are older than 30 days they sto
 
 // ======================================================================================
 section("3. Bold Ads: buying one (add-on payment)");
-const F = await newLandlord("bold-free"); // free plan: one ad, no paid plan
+// No free tier: the only way to hold an ad without a plan is a paid plan that has since run out.
+const F = await newLandlord("bold-free"); await pay(F, "monthly");
 const F1 = await liveListing(F, 1);
+await ageContract(F.id, 31 * DAY);
 let res = await call("POST", "/payments/initialize", { token: F.token, body: { addon: "bold", listingId: F1 } });
 ok("an account without a paid plan can't buy Bold (4.3)", res.status === 409 && res.json.code === "needs_paid_plan", JSON.stringify(res.json));
 ok("…and the overview says so", (await overview(F)).addons.bold.available === false);
@@ -217,7 +219,7 @@ ok("pagination numbers are consistent with the ranked total", pg.total === full.
 
 // ======================================================================================
 section("6. Renew: bumps the ranking, never resets 'Posted X days ago'");
-const R = await newLandlord("renew-r");
+const R = await compLandlord(await newLandlord("renew-r"));
 const R1 = await liveListing(R, 1, { ageMs: 3 * DAY });
 const Q = await newLandlord("renew-q"); await pay(Q, "monthly");
 const Q1 = await liveListing(Q, 1, { ageMs: 1 * DAY });
@@ -244,14 +246,14 @@ ok("after the 24h cooldown it can be renewed again", res.status === 200);
 await prisma.listing.update({ where: { id: R1 }, data: { renewedAt: ago(25 * HOUR) } });
 const both = await Promise.all([call("POST", `/listings/${R1}/renew`, { token: R.token }), call("POST", `/listings/${R1}/renew`, { token: R.token })]);
 ok("two simultaneous Renews: exactly one wins", both.map((x) => x.status).sort().join() === "200,429", both.map((x) => x.status).join());
-const W = await newLandlord("renew-w");
+const W = await compLandlord(await newLandlord("renew-w"));
 const W1 = await liveListing(W, 1, { ageMs: 2 * HOUR });
 ok("a brand-new ad can't be renewed within 24h of posting", (await call("POST", `/listings/${W1}/renew`, { token: W.token })).status === 429);
 ok("someone else's ad: 403", (await call("POST", `/listings/${R1}/renew`, { token: Q.token })).status === 403);
 ok("signed out: 401", (await call("POST", `/listings/${R1}/renew`)).status === 401);
 ok("a tenant account: 403", (await call("POST", `/listings/${R1}/renew`, { token: tt })).status === 403);
 ok("unknown listing: 404", (await call("POST", `/listings/nope/renew`, { token: R.token })).status === 404);
-const Qp = await addListing(Q, 2); // free plan: second ad refused? use pay
+const Qp = await addListing(Q, 2); // Q is on a paid plan, so a second ad is allowed
 const Qpend = Qp.status === 201 ? Qp.json.id : null;
 ok("(setup) a second ad was accepted into review", Boolean(Qpend), String(Qp.status));
 if (Qpend) ok("an ad still in review can't be renewed", (await call("POST", `/listings/${Qpend}/renew`, { token: Q.token })).status === 409);
