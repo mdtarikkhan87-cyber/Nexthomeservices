@@ -228,7 +228,7 @@ ok("before Renew the 1-day-old ad ranks above the 3-day-old one", (await pos(Q1)
 const createdBefore = (await prisma.listing.findUnique({ where: { id: R1 } })).createdAt;
 const allowBefore = JSON.stringify((await overview(R)).allowance);
 res = await call("POST", `/listings/${R1}/renew`, { token: R.token });
-ok("Renew succeeds", res.status === 200 && res.json.id === R1, `${res.status} ${JSON.stringify(res.json).slice(0, 120)}`);
+ok("a COMPED landlord (admin comp: active, no end date, no payment) can Renew, free", res.status === 200 && res.json.id === R1 && (await roleOf(R.id)).subscriptionState === "active" && (await roleOf(R.id)).subscriptionExpiresAt === null && (await prisma.payment.count({ where: { userId: R.id } })) === 0, `${res.status} ${JSON.stringify(res.json).slice(0, 120)}`);
 const after = await prisma.listing.findUnique({ where: { id: R1 } });
 ok("createdAt is EXACTLY unchanged, so 'Posted 3 days ago' is unchanged and it is not 'New Today'", after.createdAt.getTime() === createdBefore.getTime() && res.json.createdAt === createdBefore.toISOString());
 ok("renewedAt is now", near(after.renewedAt, Date.now()));
@@ -252,6 +252,14 @@ ok("a brand-new ad can't be renewed within 24h of posting", (await call("POST", 
 ok("someone else's ad: 403", (await call("POST", `/listings/${R1}/renew`, { token: Q.token })).status === 403);
 ok("signed out: 401", (await call("POST", `/listings/${R1}/renew`)).status === 401);
 ok("a tenant account: 403", (await call("POST", `/listings/${R1}/renew`, { token: tt })).status === 403);
+// Renew needs an active plan, the same gate as posting. F's paid plan ran out in section 3; its ad is
+// aged past the cooldown so the plan is the only thing that can stop it.
+await prisma.listing.update({ where: { id: F1 }, data: { createdAt: ago(3 * DAY), renewedAt: null } });
+const lapsedRenew = await call("POST", `/listings/${F1}/renew`, { token: F.token });
+ok("a landlord whose plan has ENDED can't Renew: 403 PLAN_REQUIRED with the allowance (same shape as posting)", lapsedRenew.status === 403 && lapsedRenew.json.code === "PLAN_REQUIRED" && lapsedRenew.json.allowance?.slots === 0 && /active plan/.test(lapsedRenew.json.message), `${lapsedRenew.status} ${JSON.stringify(lapsedRenew.json).slice(0, 160)}`);
+ok("…and the ad did not move (renewedAt still empty)", (await prisma.listing.findUnique({ where: { id: F1 } })).renewedAt === null);
+await pay(F, "monthly");
+ok("once the plan is renewed (paid again), the same ad can be renewed", (await call("POST", `/listings/${F1}/renew`, { token: F.token })).status === 200);
 ok("unknown listing: 404", (await call("POST", `/listings/nope/renew`, { token: R.token })).status === 404);
 const Qp = await addListing(Q, 2); // Q is on a paid plan, so a second ad is allowed
 const Qpend = Qp.status === 201 ? Qp.json.id : null;

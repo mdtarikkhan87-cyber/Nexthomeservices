@@ -225,6 +225,12 @@ const f2p = await open(F2);
 await f2p.goto(WEB + `/dashboard/listings/${LF2}`, { waitUntil: "networkidle" });
 await f2p.getByTestId("ad-promotion").waitFor();
 ok("a landlord whose plan has ended is told Bold Ads need a paid plan (no buy button)", /Bold Ads are for members on a paid plan/.test(await f2p.getByTestId("ad-promotion").innerText()) && (await f2p.getByRole("button", { name: /Make it a Bold Ad/ }).count()) === 0);
+await f2p.getByTestId("renew-needs-plan").waitFor({ timeout: 15000 });
+ok("…and instead of Renew it says 'Your plan has ended. Renew your plan to renew this ad' (no Renew button)", /Your plan has ended\. Renew your plan to renew this ad/.test(await f2p.getByTestId("ad-promotion").innerText()) && (await f2p.getByRole("button", { name: "Renew this ad" }).count()) === 0);
+await f2p.getByRole("button", { name: "Renew your plan" }).click();
+await f2p.waitForURL(/\/dashboard\/subscription/);
+await f2p.getByRole("button", { name: "Subscribe for ₦5,000" }).waitFor({ timeout: 15000 });
+ok("'Renew your plan' goes to the Plans page, where the plan can be bought again", true);
 
 // ======================================================================================
 section("6. What visitors see: Bold highlight and order, 'New Today' vs 'Posted N days ago', response rate");

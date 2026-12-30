@@ -484,8 +484,11 @@ router.patch(
 // POST /listings/:id/renew — repost the ad to the top of the new listings (Terms 4.12).
 // Sets renewedAt only. createdAt is never touched, so the ad keeps its real
 // "Posted X days ago" and does NOT become "New Today"; the ranking uses the later of
-// the two (lib/ad-rules.js). Free, takes no listing slot, and limited to once per
-// RENEW_COOLDOWN_HOURS so it cannot be used to sit on top permanently.
+// the two (lib/ad-rules.js). Needs an ACTIVE plan (paid or admin comp), the same gate as
+// posting a listing: without one it answers 403 PLAN_REQUIRED, so Renew is never a free
+// ranking boost for a lapsed or missing plan. With a plan it costs nothing, takes no listing
+// slot, and is limited to once per RENEW_COOLDOWN_HOURS so it cannot be used to sit on top
+// permanently.
 // -----------------------------------------------------------------------
 router.post(
   "/:id/renew",
@@ -499,6 +502,18 @@ router.post(
     const existing = await prisma.listing.findUnique({ where: { id: req.params.id } });
     if (!existing) return res.status(404).json({ message: "Listing not found." });
     if (existing.landlordId !== req.user.sub) return res.status(403).json({ message: "You don't own this listing." });
+
+    // Same plan gate (and response shape) as POST /listings: no active plan means no slots at all.
+    await settleExpiredSubscriptions({ userId: req.user.sub });
+    const allowance = await getListingAllowance(req.user.sub);
+    if (allowance.slots === 0) {
+      return res.status(403).json({
+        code: "PLAN_REQUIRED",
+        message: "You need an active plan to renew an ad. Renew your plan (Monthly or Annual) to renew this ad.",
+        allowance,
+      });
+    }
+
     if (existing.status !== "live" || !existing.isPublished || existing.availability !== "available") {
       return res.status(409).json({ code: "NOT_RENEWABLE", message: "Only a live, published ad that is still available can be renewed." });
     }
