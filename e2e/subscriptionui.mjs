@@ -52,7 +52,8 @@ ok("a pending payment at the SERVER's price exists", pending?.amount === 500000 
 
 section("3. Back from Paystack: confirmed, active plan, cancel breakdown");
 await signed(chargeSuccess(pending.reference, pending.amount)); // what Paystack's webhook would do
-await page.goto(WEB + `/dashboard/subscription?reference=${pending.reference}`, { waitUntil: "networkidle" });
+// The return page keeps polling the payment status, so "networkidle" can time out on a slow runner; the next line waits for the real signal.
+await page.goto(WEB + `/dashboard/subscription?reference=${pending.reference}`, { waitUntil: "domcontentloaded" });
 await page.getByText(/Payment received/).waitFor({ timeout: 20000 });
 ok("(phase 2) the old ?reference= link is passed on to the new return page", /\/dashboard\/subscription\/return\?reference=/.test(page.url()));
 await page.goto(WEB + "/dashboard/subscription", { waitUntil: "networkidle" });

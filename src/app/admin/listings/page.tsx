@@ -2,6 +2,7 @@
 
 import { motion } from "motion/react";
 import { useState } from "react";
+import { AdminLoadGate } from "@/components/admin/AdminLoadError";
 import { AdminListingKindToggle, ListingKind } from "@/components/admin/AdminListingKindToggle";
 import { AdReviewDialog } from "@/components/admin/AdReviewDialog";
 import { ListingReviewDialog } from "@/components/admin/ListingReviewDialog";
@@ -11,6 +12,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Input } from "@/components/ui/Input";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { AdminListingRow, useAdminListings } from "@/lib/admin-client";
+import { useAdminAction } from "@/lib/use-admin-action";
 
 const STATUS_FILTERS = ["all", "pending-review", "live", "rejected"] as const;
 type StatusFilter = (typeof STATUS_FILTERS)[number];
@@ -90,7 +92,8 @@ function ListingRows({ rows, onReview }: { rows: AdminListingRow[]; onReview: (r
 }
 
 export default function AdminListingsPage() {
-  const { listings, approveListing, rejectListing } = useAdminListings();
+  const { listings, loadState, hasLoaded, reload, approveListing, rejectListing } = useAdminListings();
+  const action = useAdminAction();
   const [rejecting, setRejecting] = useState<AdminListingRow | null>(null);
   const [approving, setApproving] = useState<AdminListingRow | null>(null);
   const [reviewing, setReviewing] = useState<AdminListingRow | null>(null);
@@ -127,23 +130,25 @@ export default function AdminListingsPage() {
         <StatusFilterToggle status={status} onChange={setStatus} />
       </div>
 
-      {visible.length === 0 ? (
-        <EmptyState
-          className="mt-6"
-          title={
-            isFiltered
-              ? "No matching listings"
-              : kind === "property"
-                ? "No property listings"
-                : kind === "service"
-                  ? "No service listings"
-                  : "No advertisements"
-          }
-          description={isFiltered ? "Try a different search or status filter." : undefined}
-        />
-      ) : (
-        <ListingRows rows={visible} onReview={setReviewing} />
-      )}
+      <AdminLoadGate load={{ loadState, hasLoaded, reload }} what="listings" className="mt-6">
+        {visible.length === 0 ? (
+          <EmptyState
+            className="mt-6"
+            title={
+              isFiltered
+                ? "No matching listings"
+                : kind === "property"
+                  ? "No property listings"
+                  : kind === "service"
+                    ? "No service listings"
+                    : "No advertisements"
+            }
+            description={isFiltered ? "Try a different search or status filter." : undefined}
+          />
+        ) : (
+          <ListingRows rows={visible} onReview={setReviewing} />
+        )}
+      </AdminLoadGate>
 
       {reviewing &&
         (reviewing.kind === "advertisement" ? (
@@ -187,10 +192,14 @@ export default function AdminListingsPage() {
         description="It becomes visible to the public immediately."
         confirmLabel="Approve"
         destructive={false}
-        onCancel={() => setApproving(null)}
-        onConfirm={() => {
-          if (approving) approveListing(approving.id);
+        busy={action.busy}
+        error={action.error}
+        onCancel={() => {
           setApproving(null);
+          action.reset();
+        }}
+        onConfirm={async () => {
+          if (approving && (await action.run(() => approveListing(approving.id)))) setApproving(null);
         }}
       />
 
@@ -199,10 +208,14 @@ export default function AdminListingsPage() {
         title={rejecting ? `Reject "${rejecting.title}"?` : ""}
         description="It will no longer be visible to the public."
         confirmLabel="Reject"
-        onCancel={() => setRejecting(null)}
-        onConfirm={() => {
-          if (rejecting) rejectListing(rejecting.id);
+        busy={action.busy}
+        error={action.error}
+        onCancel={() => {
           setRejecting(null);
+          action.reset();
+        }}
+        onConfirm={async () => {
+          if (rejecting && (await action.run(() => rejectListing(rejecting.id)))) setRejecting(null);
         }}
       />
     </div>
