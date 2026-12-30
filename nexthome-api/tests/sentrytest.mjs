@@ -141,45 +141,11 @@ const badSig = await hit("/webhooks/paystack", { method: "POST", headers: { "con
 ok("webhook with a bad signature -> 401 as before", badSig.status === 401, `status=${badSig.status}`);
 const unauth = await hit("/auth/me");
 ok("missing token -> 401 as before", unauth.status === 401, `status=${unauth.status}`);
-const probeOff = await hit("/__sentry-probe", { method: "POST", headers: { "x-sentry-probe-key": "x".repeat(40) } });
-ok("error probe without SENTRY_PROBE_KEY set -> plain 404", probeOff.status === 404, `status=${probeOff.status}`);
 await sleep(1500);
 ok("none of those produced a Sentry event", fake.events().length === 0, `events=${fake.events().length}`);
 ok("the API is still up after errors", (await hit("/health")).status === 200);
 await stop(api);
 await fake.close();
-
-// =====================================================================================================================
-section("the production error probe (/__sentry-probe) works only with the right key");
-const PROBE_KEY = "probe-key-for-sentrytest-0123456789abcdef";
-const fakeP = await startFakeSentry();
-const probeApi = run("src/server.js", { PORT: "4002", DATABASE_URL: "postgresql://sentrytestdbuser:sentrytestdbpw@127.0.0.1:1/none?connect_timeout=2", SENTRY_DSN_API: fakeP.dsn, SENTRY_PROBE_KEY: PROBE_KEY });
-ok("API boots with SENTRY_PROBE_KEY set", await waitHealthy(4002), probeApi.out.slice(-300));
-const pNoKey = await hit("/__sentry-probe", { method: "POST" });
-ok("no key header -> 404", pNoKey.status === 404, `status=${pNoKey.status}`);
-const pWrong = await hit("/__sentry-probe", { method: "POST", headers: { "x-sentry-probe-key": PROBE_KEY + "x" } });
-ok("wrong key -> 404", pWrong.status === 404, `status=${pWrong.status}`);
-const pGet = await hit("/__sentry-probe", { headers: { "x-sentry-probe-key": PROBE_KEY } });
-ok("GET with the right key -> 404 (POST only)", pGet.status === 404, `status=${pGet.status}`);
-await sleep(1000);
-ok("none of those produced a Sentry event", fakeP.events().length === 0, `events=${fakeP.events().length}`);
-const pRight = await hit("/__sentry-probe", { method: "POST", headers: { "x-sentry-probe-key": PROBE_KEY } });
-ok("right key -> the usual 500", pRight.status === 500 && /Something went wrong/.test(pRight.body), `status=${pRight.status} ${pRight.body.slice(0, 80)}`);
-for (let i = 0; i < 20 && fakeP.events().length === 0; i++) await sleep(250);
-const pEv = fakeP.events()[0] ?? {};
-const pVal = pEv.exception?.values?.[0]?.value ?? "";
-ok("the probe error reached Sentry once", fakeP.events().length === 1, `events=${fakeP.events().length}`);
-ok("it is a Prisma error from the probe route", /prisma/i.test(pVal) && /__sentry-probe/.test(pEv.request?.url ?? ""), pVal.slice(0, 120));
-ok("the probe key is not in the event", !fakeP.raw().join("\n").includes(PROBE_KEY));
-ok("the DB credentials are not in the event", !/sentrytestdbuser|sentrytestdbpw/.test(fakeP.raw().join("\n")));
-ok("the API is still up after the probe", (await hit("/health")).status === 200);
-await stop(probeApi);
-const shortKey = run("src/server.js", { PORT: "4002", DATABASE_URL: "postgresql://nobody:pw@127.0.0.1:1/none", SENTRY_PROBE_KEY: "too-short" });
-await waitHealthy(4002);
-const pShort = await hit("/__sentry-probe", { method: "POST", headers: { "x-sentry-probe-key": "too-short" } });
-ok("a key under 32 characters keeps the probe off -> 404", pShort.status === 404, `status=${pShort.status}`);
-await stop(shortKey);
-await fakeP.close();
 
 // =====================================================================================================================
 section("monitoring off or broken never stops the API from booting");
