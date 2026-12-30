@@ -3,6 +3,7 @@ const { body, param, validationResult } = require("express-validator");
 
 const prisma = require("../lib/prisma");
 const paystack = require("../lib/paystack");
+const { captureError } = require("../lib/monitoring");
 const { PLANS, ADDONS, DEFAULT_PLAN } = require("../lib/payment-plans");
 const {
   createPendingPayment,
@@ -99,6 +100,7 @@ router.post(
     } catch (err) {
       await prisma.payment.updateMany({ where: { id: payment.id, status: "pending" }, data: { status: "failed", failureReason: "initialize_failed" } });
       console.error("[payments] Couldn't start a Paystack transaction:", err?.name === "PaystackError" ? err.message : err?.name || "unexpected error");
+      captureError(err, "payments-initialize");
       res.status(502).json({ message: "Couldn't start the payment. Please try again." });
     }
   },

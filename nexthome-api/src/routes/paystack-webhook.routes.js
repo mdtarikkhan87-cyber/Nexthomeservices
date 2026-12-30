@@ -1,6 +1,7 @@
 const express = require("express");
 
 const paystack = require("../lib/paystack");
+const { captureError } = require("../lib/monitoring");
 const { applyTransaction, applyRefundEvent } = require("../lib/payments");
 
 const router = express.Router();
@@ -47,6 +48,8 @@ router.post("/", express.raw({ type: "*/*", limit: "100kb" }), async (req, res) 
     return res.json({ received: true, handled: true, outcome: result.outcome });
   } catch (err) {
     console.error(`[webhook] Failed to process ${event.event}:`, err?.name || "unexpected error");
+    // The webhook payload (a customer's e-mail, card details) is never attached: only the error itself.
+    captureError(err, "paystack-webhook");
     return res.status(500).json({ message: "Couldn't process the event." });
   }
 });

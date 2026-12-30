@@ -6,8 +6,9 @@
 // Stack per suite (all local, nothing real):
 //   Postgres  database nexthome_deltest on localhost:5432 (postgres/postgres), dropped and re-created, migrated, seeded
 //   fake S3 :4010, fake Paystack :4020 (the API is pointed at it), the API (:4001 for API suites, :4000 for browser suites)
-//   browser suites also need the production web build (`next build` with NEXT_PUBLIC_API_URL=http://localhost:4000)
-//   served by `next start` on :3000, and Chrome (CHROME_PATH).
+//   browser suites also need the production web build (`next build` with NEXT_PUBLIC_API_URL=http://localhost:4000
+//   and NEXT_PUBLIC_SENTRY_DSN_FRONTEND=http://fakepublickey@127.0.0.1:4030/1) served by `next start` on :3000,
+//   a fake Sentry ingest on :4030 (so they run with error monitoring ON, like production), and Chrome (CHROME_PATH).
 // Every outside service (Twilio, Brevo, Termii, real Paystack, real AWS) is switched OFF or faked explicitly, so a
 // developer's own gitignored .env can never leak real credentials into a test run.
 //
@@ -24,8 +25,8 @@ const apiDir = path.resolve(here, "..");
 const repoDir = path.resolve(apiDir, "..");
 const e2eDir = path.join(repoDir, "e2e");
 
-// Suites that need nothing running (pure functions).
-const PURE = new Set(["adrulestest"]);
+// Suites that need no database / API / fakes from the runner (sentrytest starts its own API against a fake Sentry).
+const PURE = new Set(["adrulestest", "sentrytest"]);
 const listSuites = (dir) => fs.readdirSync(dir).filter((f) => f.endsWith(".mjs") && f !== "run.mjs" && f !== "subhelpers.mjs").map((f) => f.replace(/\.mjs$/, "")).sort();
 const apiSuites = listSuites(here), webSuites = listSuites(e2eDir);
 
@@ -77,10 +78,12 @@ const env = {
   AWS_REGION: "us-east-1", AWS_S3_BUCKET: "nexthome-test", AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test", AWS_ENDPOINT_URL_S3: "http://127.0.0.1:4010",
   // everything else that could reach a real service is OFF (empty beats unset: dotenv never overrides a set variable)
   TWILIO_ACCOUNT_SID: "", TWILIO_AUTH_TOKEN: "", TWILIO_VERIFY_SERVICE_SID: "", TERMII_API_KEY: "", TERMII_SENDER_ID: "", BREVO_API_KEY: "",
+  // error monitoring: never report test runs to the real Sentry projects (sentrytest uses a fake one)
+  SENTRY_DSN_API: "", SENTRY_DSN_FRONTEND: "", NEXT_PUBLIC_SENTRY_DSN_FRONTEND: "",
   ...paystack,
   TEST_API_LOG: API_LOG,
   API_PORT: String(API_PORT),
-  FAKE_S3_PORT: "4010", FAKE_PAYSTACK_PORT: "4020",
+  FAKE_S3_PORT: "4010", FAKE_PAYSTACK_PORT: "4020", FAKE_SENTRY_PORT: "4030", FAKE_SENTRY_URL: "http://127.0.0.1:4030",
   CHROME_PATH: process.env.CHROME_PATH ?? (process.platform === "win32" ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome"),
 };
 if (real) delete env.PAYSTACK_API_URL;
@@ -134,7 +137,7 @@ let exitCode = 1;
 const killer = setTimeout(() => { console.error(`[runner] ${suite} exceeded 20 minutes; stopping.`); teardown(); process.exit(1); }, 20 * 60 * 1000);
 try {
   if (!PURE.has(suite)) {
-    const wanted = [API_PORT, 4010, ...(real ? [] : [4020]), ...(isWeb ? [3000] : [])];
+    const wanted = [API_PORT, 4010, ...(real ? [] : [4020]), ...(isWeb ? [3000, 4030] : [])];
     const busy = [];
     for (const p of wanted) if (await portInUse(p)) busy.push(p);
     if (busy.length) throw new Error(`Port(s) ${busy.join(", ")} already in use (a leftover from an earlier run? stop it first). The tests use fixed ports.`);
@@ -154,7 +157,12 @@ try {
     start("api", process.execPath, ["src/server.js"], { cwd: apiDir, logFile: API_LOG });
     await waitFor(`http://127.0.0.1:${API_PORT}/health`, "API");
     if (isWeb) {
-      if (!fs.existsSync(path.join(repoDir, ".next/BUILD_ID"))) throw new Error("No production web build found. Build it first:  NEXT_PUBLIC_API_URL=http://localhost:4000 npm run build");
+      if (!fs.existsSync(path.join(repoDir, ".next/BUILD_ID"))) throw new Error("No production web build found. Build it first:  NEXT_PUBLIC_API_URL=http://localhost:4000 NEXT_PUBLIC_SENTRY_DSN_FRONTEND=http://fakepublickey@127.0.0.1:4030/1 npm run build");
+      // The DSN is baked into the build. A build made with the REAL one would report every test error to the real
+      // Sentry project, so refuse it.
+      const realDsn = (dir) => fs.readdirSync(dir, { recursive: true }).some((f) => /\.js$/.test(f) && /ingest(\.[a-z]+)?\.sentry\.io/.test(fs.readFileSync(path.join(dir, f), "utf8")));
+      if (realDsn(path.join(repoDir, ".next/static")) || realDsn(path.join(repoDir, ".next/server"))) throw new Error("This web build contains a real Sentry DSN; the tests would report to the real project. Rebuild with NEXT_PUBLIC_SENTRY_DSN_FRONTEND=http://fakepublickey@127.0.0.1:4030/1");
+      start("fake-sentry", process.execPath, [path.join(here, "fakes/sentry.js")], { cwd: apiDir, logFile: path.join(LOG_DIR, "fake-sentry.log") });
       step("web :3000 (next start)");
       start("web", process.execPath, [path.join(repoDir, "node_modules/next/dist/bin/next"), "start", "-p", "3000"], { cwd: repoDir, logFile: path.join(LOG_DIR, "web.log"), extraEnv: { NODE_ENV: "production" } });
       await waitFor("http://127.0.0.1:3000/", "web");
