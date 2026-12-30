@@ -105,10 +105,11 @@ function publicResponse(summary = NO_ENQUIRIES) {
 //
 // A Bold Ad is a listing whose `boldUntil` is in the future.
 //
-// INTERPRETATION TO CONFIRM WITH THE CLIENT: clause 4.8 speaks of ads that have been "Boosted"
-// and clause 4.3 of "Bold Ads"; the document never says whether they are one feature. Here a
-// Boosted ad IS a Bold ad that is currently active, and Boosted ads are exempt from the
-// response-rate EXCLUSION. That exemption is its own rule below, nothing else in the ranking
+// CONFIRMED BY THE CLIENT (2026-12-31): "Bold" (clause 4.3) and "Boosted" (clause 4.8) are the
+// same feature. A Boosted ad IS a Bold ad that is currently active, and Boosted ads are exempt
+// from the response-rate EXCLUSION. Also confirmed: an ad ranks as Bold for the period paid for
+// and drops back to basic automatically when it ends (isBold compares boldUntil with `now` on
+// every request; nothing has to run). That exemption is its own rule below, nothing else in the ranking
 // knows about it: to separate the two features later, set BOLD_COUNTS_AS_BOOSTED to false (or
 // replace boostedBy) and nothing else changes.
 // ---------------------------------------------------------------------------------------------

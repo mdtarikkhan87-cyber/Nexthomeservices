@@ -273,4 +273,38 @@ const U = await call("POST", "/auth/register", { body: { name: "Unverified", ema
 const ut = (await call("POST", "/auth/login", { body: { email: `p2-unv-${stamp}@example.com`, password: "password123" } })).json?.accessToken;
 ok("an unverified landlord can't renew anything (403)", U.status === 201 && (await call("POST", `/listings/${R1}/renew`, { token: ut })).status === 403);
 
+// ======================================================================================
+section("7. Bold lifecycle (client, 2026-12-31): Bold for the period paid, then basic automatically");
+// G2 (20 days old) and M2 were made Bold in section 5. Move G2's paid period to end a few seconds
+// from now, then let the clock run out. Nothing is run in between: no script, no admin action.
+const BOLD_LEFT_MS = 5000;
+const g2End = new Date(Date.now() + BOLD_LEFT_MS);
+await prisma.listing.update({ where: { id: G2 }, data: { boldUntil: g2End } });
+const pick = async (ids) => (await searchIds()).filter((id) => ids.includes(id));
+const searchItem = async (id) => (await call("GET", "/listings?limit=50")).json.listings.find((l) => l.id === id);
+const mineItem = async (acct, id) => (await call("GET", "/listings/mine", { token: acct.token })).json.find((l) => l.id === id);
+const lifeIds = [M2, G2, G1, M1, G3, N1];
+let o7 = await pick(lifeIds);
+ok("while paid: G2 ranks in the Bold group, above a 1-hour-old ordinary ad", o7.indexOf(G2) < o7.indexOf(G1) && o7.indexOf(G2) <= 1, o7.map((id) => lifeIds.indexOf(id)).join());
+ok("while paid: search, public detail and the owner's list all say Bold", (await searchItem(G2)).isBold === true && (await call("GET", `/listings/${G2}`)).json.isBold === true && (await mineItem(G, G2)).isBold === true);
+const waitMs = g2End.getTime() - Date.now() + 300;
+ok("(setup) the checks above ran before the Bold period ended", waitMs > 0, String(waitMs));
+await new Promise((r) => setTimeout(r, Math.max(0, waitMs)));
+o7 = await pick(lifeIds);
+ok("the instant it ends: G2 drops out of the Bold group to its basic place by age (below G1, M1 and the 10-day-old G3, above the 30-day-old N1)",
+  o7.join() === [M2, G1, M1, G3, G2, N1].join(), o7.map((id) => lifeIds.indexOf(id)).join());
+ok("…and search, public detail and the owner's list all say basic (not Bold) on the very next request", (await searchItem(G2)).isBold === false && (await call("GET", `/listings/${G2}`)).json.isBold === false && (await mineItem(G, G2)).isBold === false);
+const g2Row = await prisma.listing.findUnique({ where: { id: G2 } });
+ok("nothing rewrote the record to make that happen (boldUntil unchanged, renewedAt still empty, ad still live)", g2Row.boldUntil.getTime() === g2End.getTime() && g2Row.renewedAt === null && g2Row.status === "live");
+// The Bold period is its own paid period: it is not cut short if the landlord's plan ends first.
+await ageContract(M.id, 31 * DAY);
+await overview(M); // settles M's lapsed plan
+ok("(setup) M's plan has ended", (await roleOf(M.id)).subscriptionState === "inactive", (await roleOf(M.id)).subscriptionState);
+o7 = await pick(lifeIds);
+ok("a Bold ad stays Bold (and on top) for the period paid for, even after the landlord's plan ends", o7[0] === M2 && (await searchItem(M2)).isBold === true, o7.map((id) => lifeIds.indexOf(id)).join());
+// Renew is a different thing: it bumps the ad by recency, and does NOT make it Bold again.
+res = await call("POST", `/listings/${G2}/renew`, { token: G.token });
+o7 = await pick(lifeIds);
+ok("Renewing the expired ad bumps it to the top of the BASIC group but does not make it Bold again", res.status === 200 && (await searchItem(G2)).isBold === false && o7.join() === [M2, G2, G1, M1, G3, N1].join() && (await prisma.listing.findUnique({ where: { id: G2 } })).boldUntil.getTime() === g2End.getTime(), `${res.status} ${o7.map((id) => lifeIds.indexOf(id)).join()}`);
+
 await done();

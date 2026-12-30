@@ -346,7 +346,7 @@ advertiser's ads leave `GET /listings`. Direct links still open and the owner st
 Recovery is automatic: there is no stored flag, so replying to the waiting enquiries (or the ignored
 ones ageing out of the 30 days) brings the ads back at once. A Bold Ad is exempt while it is Bold
 (`BOLD_COUNTS_AS_BOOSTED` in `ad-rules.js`: the one switch that makes Bold and "Boosted" the same
-thing for this rule; set it to `false` to remove the exemption, nothing else depends on it).
+thing for this rule, confirmed by the client 2026-12-31; set it to `false` to remove the exemption, nothing else depends on it).
 
 **Ranking.** Bold Ads first, then everything else; inside each group by
 `0.5^(days since posted-or-renewed / 14) × (0.4 + 0.6 × responseScore)`. The response score is the
