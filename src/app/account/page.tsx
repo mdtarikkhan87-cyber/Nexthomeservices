@@ -117,7 +117,7 @@ function AccountContent() {
                     <StatusBadge
                       kind={r.subscriptionState === "active" ? "verified" : "pending"}
                       dense
-                      label={r.subscriptionState === "active" ? "Paid plan" : "Free plan"}
+                      label={r.subscriptionState === "active" ? "Paid plan" : "No plan"}
                     />
                   )}
                 </div>
@@ -153,11 +153,12 @@ function AccountContent() {
                   Finish verification
                 </Button>
               )}
-              {/* Plans live with the account: the Upgrade page shows the current
-                  plan, listing slots used, upgrading and cancelling. */}
+              {/* Plans live with the account: the Plans page shows the current
+                  plan, listing slots used, upgrading and cancelling. There is no
+                  free tier, so a landlord without a plan is asked to choose one. */}
               {r.role === "landlord" && (
                 <Button size="dense" onClick={() => router.push("/dashboard/subscription")}>
-                  Upgrade
+                  {r.subscriptionState === "active" ? "Manage plan" : "Choose a plan"}
                 </Button>
               )}
               {/* Switching from here lands on the role's home too, exactly as

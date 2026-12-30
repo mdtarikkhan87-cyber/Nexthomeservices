@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/Button";
 import { Input, Label, Select, Textarea, FieldError } from "@/components/ui/Input";
@@ -75,6 +75,16 @@ export default function PostPropertyPage() {
   const [outcome, setOutcome] = useState<Outcome>(null);
   // Set when the plan's listing allowance is used up (see the "subscription" outcome below).
   const [allowanceMessage, setAllowanceMessage] = useState<string | null>(null);
+  // No active plan = no listing slots at all (there is no free tier). Known on arrival so the
+  // landlord is told before filling in the form, not only when they submit it.
+  const [needsPlan, setNeedsPlan] = useState(false);
+  useEffect(() => {
+    fetchSubscriptionOverview()
+      .then((o) => setNeedsPlan(o.allowance.slots === 0))
+      .catch(() => {
+        /* couldn't check: the server enforces it on submit either way */
+      });
+  }, []);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -177,11 +187,16 @@ export default function PostPropertyPage() {
       setOutcome("blocked");
       return;
     }
-    // What a landlord may post is decided by their plan's listing allowance (a free landlord gets
-    // one slot), not by whether they pay: the server counts the slots and refuses an extra
+    // What a landlord may post is decided by their plan's listing allowance (no active plan means
+    // no slots: there is no free tier): the server counts the slots and refuses an extra
     // listing. Asking first only saves uploading photos for a listing that would be refused.
     try {
       const { allowance } = await fetchSubscriptionOverview();
+      if (allowance.slots === 0) {
+        setNeedsPlan(true);
+        setOutcome("subscription");
+        return;
+      }
       if (allowance.remaining <= 0) {
         setAllowanceMessage(allowanceText(allowance));
         setOutcome("subscription");
@@ -254,6 +269,11 @@ export default function PostPropertyPage() {
       });
       setOutcome("submitted");
     } catch (err) {
+      if (err instanceof ApiError && err.code === "PLAN_REQUIRED") {
+        setNeedsPlan(true);
+        setOutcome("subscription");
+        return;
+      }
       if (err instanceof ApiError && err.code === "LISTING_ALLOWANCE_REACHED") {
         setAllowanceMessage(err.message);
         setOutcome("subscription");
@@ -280,6 +300,23 @@ export default function PostPropertyPage() {
         <Button className="mt-5" variant="secondary" onClick={() => setOutcome(null)}>
           Back to draft
         </Button>
+      </div>
+    );
+  }
+
+  if (outcome === "subscription" && needsPlan) {
+    return (
+      <div className="max-w-xl">
+        <h1 className="u-heading text-2xl text-[var(--color-text-primary)]">Choose a plan to post your listing</h1>
+        <p className="mt-2 text-[var(--color-text-secondary)]">
+          You need an active plan (Monthly or Annual) before you can post a listing. Your details are kept as a draft.
+        </p>
+        <div className="mt-5 flex flex-wrap gap-2.5">
+          <Button onClick={() => router.push("/dashboard/subscription")}>Choose a plan</Button>
+          <Button variant="secondary" onClick={() => setOutcome(null)}>
+            Back to draft
+          </Button>
+        </div>
       </div>
     );
   }
@@ -883,6 +920,15 @@ export default function PostPropertyPage() {
       <p className="u-ui mt-2 text-sm text-[var(--color-text-secondary)]">
         Four short steps. Nothing is published until our team has reviewed it.
       </p>
+      {needsPlan && (
+        <StatusBanner
+          className="mt-5"
+          kind="subscription-inactive"
+          title="You need a plan to post a listing"
+          description="Choose the Monthly or Annual plan first. You can fill this in now; your details are kept as a draft."
+          action={<Button size="dense" onClick={() => router.push("/dashboard/subscription")}>Choose a plan</Button>}
+        />
+      )}
 
       {/* Progress. A stepper rather than one long form: it makes the length of
           the task visible up front, which is what stops a listing form feeling

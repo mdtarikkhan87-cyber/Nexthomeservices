@@ -3,7 +3,7 @@ const crypto = require("crypto");
 const prisma = require("./prisma");
 const paystack = require("./paystack");
 const billing = require("./billing");
-const { PLANS, ADDONS, FREE_PLAN, PLACEHOLDER_CANCELLATION_FEE_KOBO, CANCELLATION_WINDOW_DAYS, CONTACT_EMAIL } = require("./payment-plans");
+const { PLANS, ADDONS, PLACEHOLDER_CANCELLATION_FEE_KOBO, CANCELLATION_WINDOW_DAYS, CONTACT_EMAIL } = require("./payment-plans");
 const { getListingAllowance } = require("./listing-allowance");
 const { settleExpiredSubscriptions } = require("./subscription-settle");
 const { publishRoleChange, publishListingChange, ACTOR } = require("./realtime");
@@ -481,7 +481,6 @@ async function getSubscriptionOverview(userId, { now = new Date() } = {}) {
     cancelRequestedAt: sub?.cancelRequestedAt ?? null,
     access: { active: accessOn, source: !accessOn ? "none" : role.subscriptionExpiresAt ? "payment" : "admin" },
     allowance,
-    freeSlots: FREE_PLAN.slots,
     cancellation: decision
       ? {
           allowed: decision.allowed,

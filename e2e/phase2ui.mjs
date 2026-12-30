@@ -3,7 +3,7 @@
 // Web :3000, API :4000 (API_PORT=4000), LOCAL db, Paystack TEST mode. The hosted Paystack page itself is never visited.
 import { createRequire } from "node:module";
 import fs from "node:fs";
-import { ok, done, section, call, prisma, newLandlord, pay, signed, chargeSuccess, addListing, overview, DAY, HOUR } from "../nexthome-api/tests/subhelpers.mjs";
+import { ok, done, section, call, prisma, newLandlord, pay, signed, chargeSuccess, addListing, overview, ageContract, DAY, HOUR } from "../nexthome-api/tests/subhelpers.mjs";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright-core");
 const WEB = "http://localhost:3000";
@@ -168,9 +168,9 @@ await yPage.goto(WEB + "/account", { waitUntil: "networkidle" });
 await yPage.getByTestId("plan-billing").waitFor();
 b = await yPage.getByTestId("plan-billing").innerText();
 ok("a monthly plan inside its window shows what a cancellation would refund, right on the account page", /You can still cancel for a refund of ₦\d/.test(b), b.replace(/\n/g, " | ").slice(0, 200));
-await yPage.getByRole("link", { name: "Cancel or downgrade" }).click();
+await yPage.getByRole("link", { name: "Cancel plan" }).click();
 await yPage.waitForURL(/\/dashboard\/subscription#manage/);
-await yPage.getByRole("heading", { name: "Cancel or downgrade" }).waitFor();
+await yPage.getByRole("heading", { name: "Cancel your plan" }).waitFor();
 await yPage.waitForTimeout(400);
 const top = await yPage.locator("#manage").evaluate((el) => el.getBoundingClientRect().top);
 ok("the link lands ON the cancellation section (scrolled into view)", top >= 0 && top < 400, `top=${Math.round(top)}`);
@@ -184,7 +184,8 @@ const freeL = await newLandlord("p2ui-free");
 const fp = await open(freeL);
 await fp.goto(WEB + "/account", { waitUntil: "networkidle" });
 await fp.getByTestId("plan-billing").waitFor();
-ok("a free landlord sees 'See plans and upgrade', and no cancel link", (await fp.getByRole("link", { name: "See plans and upgrade" }).count()) === 1 && (await fp.getByRole("link", { name: "Cancel or downgrade" }).count()) === 0);
+const fb = await fp.getByTestId("plan-billing").innerText();
+ok("a landlord with no plan sees 'No plan yet', that a plan is needed to post, 'Choose a plan', and no cancel link", /No plan yet/.test(fb) && /need a plan/.test(fb) && !/Free/.test(fb) && (await fp.getByRole("link", { name: "Choose a plan" }).count()) === 1 && (await fp.getByRole("link", { name: "Cancel plan" }).count()) === 0, fb.replace(/\n/g, " | ").slice(0, 200));
 const tenantAcct = await call("POST", "/auth/register", { body: { name: "Only Tenant", email: `p2ui-tenant-${stamp}@example.com`, phone: `+2347${stamp}880`, password: "password123", motherMaidenName: "M", dateOfBirth: "1990-05-17", roles: ["tenant_buyer"] } });
 const tp = await open({ email: `p2ui-tenant-${stamp}@example.com` });
 await tp.goto(WEB + "/account", { waitUntil: "networkidle" });
@@ -218,11 +219,18 @@ await bp.waitForURL(new RegExp(`/dashboard/listings/${LB}`));
 await bp.getByTestId("bold-until").waitFor({ timeout: 15000 });
 await bp.getByRole("button", { name: /Extend by 28 days/ }).waitFor({ timeout: 15000 });
 ok("the manage page shows the Bold pill, when it ends, and offers to extend", (await bp.getByTestId("bold-pill").count()) >= 1 && /Extend by 28 days/.test(await bp.getByTestId("ad-promotion").innerText()));
-const F2 = await newLandlord("p2ui-f2"); const LF2 = await liveListing(F2, 1);
+// No free tier: the only landlord with an ad but no plan is one whose paid plan has run out.
+const F2 = await newLandlord("p2ui-f2"); await pay(F2, "monthly"); const LF2 = await liveListing(F2, 1); await ageContract(F2.id, 31 * DAY);
 const f2p = await open(F2);
 await f2p.goto(WEB + `/dashboard/listings/${LF2}`, { waitUntil: "networkidle" });
 await f2p.getByTestId("ad-promotion").waitFor();
-ok("a free-plan landlord is told Bold Ads need a paid plan (no buy button)", /Bold Ads are for members on a paid plan/.test(await f2p.getByTestId("ad-promotion").innerText()) && (await f2p.getByRole("button", { name: /Make it a Bold Ad/ }).count()) === 0);
+ok("a landlord whose plan has ended is told Bold Ads need a paid plan (no buy button)", /Bold Ads are for members on a paid plan/.test(await f2p.getByTestId("ad-promotion").innerText()) && (await f2p.getByRole("button", { name: /Make it a Bold Ad/ }).count()) === 0);
+await f2p.getByTestId("renew-needs-plan").waitFor({ timeout: 15000 });
+ok("…and instead of Renew it says 'Your plan has ended. Renew your plan to renew this ad' (no Renew button)", /Your plan has ended\. Renew your plan to renew this ad/.test(await f2p.getByTestId("ad-promotion").innerText()) && (await f2p.getByRole("button", { name: "Renew this ad" }).count()) === 0);
+await f2p.getByRole("button", { name: "Renew your plan" }).click();
+await f2p.waitForURL(/\/dashboard\/subscription/);
+await f2p.getByRole("button", { name: "Subscribe for ₦5,000" }).waitFor({ timeout: 15000 });
+ok("'Renew your plan' goes to the Plans page, where the plan can be bought again", true);
 
 // ======================================================================================
 section("6. What visitors see: Bold highlight and order, 'New Today' vs 'Posted N days ago', response rate");

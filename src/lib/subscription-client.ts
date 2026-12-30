@@ -45,7 +45,8 @@ export interface ListingAllowance {
   used: number;
   remaining: number;
   windowDays: number;
-  tier: PlanKey | "comp" | "free";
+  /** "none" = no active plan, so no listing slots (there is no free tier). */
+  tier: PlanKey | "comp" | "none";
 }
 
 export interface CancellationQuote {
@@ -71,7 +72,6 @@ export interface SubscriptionOverview {
   /** "admin" = access granted by our team (no payment, no end date); "payment" = a paid plan. */
   access: { active: boolean; source: "none" | "payment" | "admin" };
   allowance: ListingAllowance;
-  freeSlots: number;
   cancellation: CancellationQuote | null;
   plans: PlanInfo[];
   /** Per-ad purchases on top of a plan. Bold Ads need an active paid plan (Terms 4.3). */
@@ -173,12 +173,6 @@ export const cancelSubscription = () =>
     "/payments/subscription/cancel",
     { method: "POST" },
   );
-
-export const scheduleDowngradeToFree = () =>
-  authedRequest<{ scheduledPlan: string; effectiveAt: string; message: string }>("/payments/subscription/downgrade", {
-    method: "POST",
-    body: JSON.stringify({ plan: "free" }),
-  });
 
 export function formatKobo(kobo: number): string {
   const naira = kobo / 100;

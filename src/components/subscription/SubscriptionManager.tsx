@@ -19,7 +19,6 @@ import {
   PlanInfo,
   PlanKey,
   readPendingPayment,
-  scheduleDowngradeToFree,
   startCheckout,
   SubscriptionOverview,
 } from "@/lib/subscription-client";
@@ -47,7 +46,6 @@ export function SubscriptionManager() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
-  const [confirmDowngrade, setConfirmDowngrade] = useState(false);
   // A checkout this browser started and never saw the result of (closed the tab, went back): offer to resume it.
   const [unfinished, setUnfinished] = useState<PendingPayment | null>(null);
 
@@ -118,14 +116,6 @@ export function SubscriptionManager() {
       await load();
     });
 
-  const doDowngrade = () =>
-    run("downgrade", async () => {
-      setConfirmDowngrade(false);
-      const r = await scheduleDowngradeToFree();
-      setNotice(r.message);
-      await load();
-    });
-
   if (!data) {
     return (
       <div className="max-w-2xl">
@@ -139,14 +129,14 @@ export function SubscriptionManager() {
   const onPaidPlan = data.status === "active";
   const comp = data.access.source === "admin";
   const verified = landlord?.state === "role-verified";
-  const currentLabel = comp && !onPaidPlan ? "Included by our team" : onPaidPlan ? `${data.planLabel} plan` : "Free plan";
+  const currentLabel = comp && !onPaidPlan ? "Included by our team" : onPaidPlan ? `${data.planLabel} plan` : "No plan yet";
   const usedPct = allowance.slots > 0 ? Math.min(100, Math.round((allowance.used / allowance.slots) * 100)) : 100;
 
   return (
     <div className="max-w-2xl">
       <h1 className="text-2xl font-bold tracking-tight text-[var(--color-text-primary)]">Upgrade your plan</h1>
       <p className="mt-1.5 text-[var(--color-text-secondary)]">
-        Browsing and searching are always free. A plan decides how many listings you can post in any {allowance.windowDays} days.
+        Browsing and searching are always free. To post listings you need a plan; it decides how many you can post in any {allowance.windowDays} days.
       </p>
 
       {unfinished && (
@@ -165,14 +155,21 @@ export function SubscriptionManager() {
       <section aria-labelledby="current-plan" className="mt-6 rounded-[var(--radius-card)] border border-[var(--color-border-hairline)] bg-[var(--color-surface-raised)] p-5 shadow-[var(--elevation-xs)]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="current-plan" className="text-xs font-bold uppercase tracking-wide text-[var(--color-text-secondary)]">Your plan</h2>
-          {data.access.active ? <StatusBadge kind="live" label="Active" dense /> : <StatusBadge kind="unavailable" label="Free" dense />}
+          {data.access.active ? <StatusBadge kind="live" label="Active" dense /> : <StatusBadge kind="unavailable" label="No plan" dense />}
         </div>
         <p className="mt-1 text-xl font-bold tracking-tight text-[var(--color-text-primary)]">{currentLabel}</p>
-        {onPaidPlan && <p className="mt-1 text-sm text-[var(--color-text-secondary)]">Runs until {formatDate(data.currentPeriodEnd)}. It won’t renew by itself; after that you’re back on the free plan unless you pay again.</p>}
+        {onPaidPlan && <p className="mt-1 text-sm text-[var(--color-text-secondary)]">Runs until {formatDate(data.currentPeriodEnd)}. It won’t renew by itself; after that you can’t post new listings until you pay again. Listings you’ve posted stay.</p>}
         {comp && <p className="mt-1 text-sm text-[var(--color-text-secondary)]">Your account was set up with paid access by our team, with no end date.</p>}
         {data.status === "cancelled" && <p className="mt-1 text-sm text-[var(--color-text-secondary)]">Your last subscription was cancelled.</p>}
-        {data.scheduledPlan && onPaidPlan && <p className="mt-2 text-sm font-semibold text-[var(--color-text-primary)]">You’ll move to the Free plan on {formatDate(data.currentPeriodEnd)}.</p>}
+        {!data.access.active && (
+          <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
+            You need a plan before you can post a listing. Choose Monthly or Annual below.
+            {allowance.used > 0 && " Listings you’ve already posted stay live."}
+          </p>
+        )}
 
+        {/* The slot meter only means something with a plan: without one there are no slots at all. */}
+        {data.access.active && (
         <div className="mt-4">
           <div className="flex items-baseline justify-between text-sm">
             <span className="font-semibold text-[var(--color-text-primary)]">Listings in the last {allowance.windowDays} days</span>
@@ -186,6 +183,7 @@ export function SubscriptionManager() {
             {allowance.used > allowance.slots && " You have more listings than this plan allows. They stay live; you just can’t add more."}
           </p>
         </div>
+        )}
       </section>
 
       {!verified && (
@@ -194,8 +192,7 @@ export function SubscriptionManager() {
 
       {/* Plans */}
       <h2 className="mt-8 text-xs font-bold uppercase tracking-wide text-[var(--color-text-secondary)]">Plans</h2>
-      <div className="mt-3 grid gap-3 sm:grid-cols-3">
-        <PlanCard name="Free" price="₦0" note="Post 1 listing every 28 days." slotLine={`${data.freeSlots} listing ${data.freeSlots === 1 ? "slot" : "slots"}`} current={!onPaidPlan && !comp} />
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
         {data.plans.map((p) => (
           <PaidPlanCard key={p.key} plan={p} busy={busy === `buy-${p.key}`} disabled={busy !== null} onBuy={() => void buy(p.key)} />
         ))}
@@ -204,10 +201,10 @@ export function SubscriptionManager() {
         Annual is 10 months’ price for 12. When you upgrade, you only pay for the part of your current plan you haven’t used. Prices are in naira and charged securely by Paystack; we never see your card.
       </p>
 
-      {/* Downgrade + cancel */}
+      {/* Cancel (there is no free tier to downgrade to, and annual can't be changed) */}
       {onPaidPlan && c && (
         <section aria-labelledby="manage" className="mt-8 rounded-[var(--radius-card)] border border-[var(--color-border-hairline)] bg-[var(--color-surface-raised)] p-5 shadow-[var(--elevation-xs)]">
-          <h2 id="manage" className="text-lg font-bold text-[var(--color-text-primary)]">Cancel or downgrade</h2>
+          <h2 id="manage" className="text-lg font-bold text-[var(--color-text-primary)]">Cancel your plan</h2>
 
           {c.reason === "annual_not_cancellable" ? (
             <p className="mt-2 text-sm text-[var(--color-text-secondary)]">
@@ -239,16 +236,6 @@ export function SubscriptionManager() {
                 </p>
               )}
 
-              {!data.scheduledPlan && (
-                <div className="mt-5 border-t border-[var(--color-border-hairline)] pt-4 text-sm text-[var(--color-text-secondary)]">
-                  <p>
-                    <strong className="text-[var(--color-text-primary)]">Downgrade to Free.</strong> No refund for the rest of this period; you keep your plan until {formatDate(data.currentPeriodEnd)}, then move to the Free plan.
-                  </p>
-                  <Button className="mt-2" variant="secondary" size="dense" loading={busy === "downgrade"} disabled={busy !== null} onClick={() => setConfirmDowngrade(true)}>
-                    Downgrade at the end of this period
-                  </Button>
-                </div>
-              )}
             </>
           )}
         </section>
@@ -293,34 +280,12 @@ export function SubscriptionManager() {
       <ConfirmationDialog
         open={confirmCancel}
         title="Cancel your subscription?"
-        description={`Your access ends now and you’ll be refunded ${formatKobo(c?.refundKobo ?? 0)} (${formatKobo(c?.chargedKobo ?? 0)} for the days used and a ${formatKobo(c?.feeKobo ?? 0)} cancellation fee are kept). Listings you’ve already posted stay, but you can’t add more than the Free plan allows.`}
+        description={`Your access ends now and you’ll be refunded ${formatKobo(c?.refundKobo ?? 0)} (${formatKobo(c?.chargedKobo ?? 0)} for the days used and a ${formatKobo(c?.feeKobo ?? 0)} cancellation fee are kept). Listings you’ve already posted stay, but you can’t post new ones without a plan.`}
         confirmLabel="Yes, cancel"
         cancelLabel="Keep my plan"
         onConfirm={() => void doCancel()}
         onCancel={() => setConfirmCancel(false)}
       />
-      <ConfirmationDialog
-        open={confirmDowngrade}
-        title="Downgrade to the Free plan?"
-        description={`You keep your current plan until ${formatDate(data.currentPeriodEnd)}, with no refund for the rest of this period. After that you can post 1 listing every 28 days. Listings you already have stay live.`}
-        confirmLabel="Downgrade at period end"
-        cancelLabel="Not now"
-        destructive={false}
-        onConfirm={() => void doDowngrade()}
-        onCancel={() => setConfirmDowngrade(false)}
-      />
-    </div>
-  );
-}
-
-function PlanCard({ name, price, note, slotLine, current }: { name: string; price: string; note: string; slotLine: string; current: boolean }) {
-  return (
-    <div className={`rounded-[var(--radius-card)] border bg-[var(--color-surface-raised)] p-4 shadow-[var(--elevation-xs)] ${current ? "border-[var(--color-brand-primary)]" : "border-[var(--color-border-hairline)]"}`}>
-      <p className="text-xs font-bold uppercase tracking-wide text-[var(--color-text-secondary)]">{name}</p>
-      <p className="mt-1.5 text-xl font-bold tracking-tight text-[var(--color-brand-primary)]">{price}</p>
-      <p className="mt-1 text-sm font-semibold text-[var(--color-text-primary)]">{slotLine}</p>
-      <p className="mt-1 text-xs text-[var(--color-text-secondary)]">{note}</p>
-      {current && <p className="mt-3 text-xs font-bold text-[var(--color-brand-primary)]">Your current plan</p>}
     </div>
   );
 }

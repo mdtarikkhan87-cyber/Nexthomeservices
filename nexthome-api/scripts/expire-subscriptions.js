@@ -1,4 +1,4 @@
-// Reverts accounts whose PAID subscription period has ended to the free tier (Terms 5.3). Nothing
+// Ends access for accounts whose PAID subscription period has ended (Terms 5.3; no free tier). Nothing
 // else has to run for that to be true (every read of an account settles it first, see
 // lib/subscription-settle.js); this job only makes sure accounts nobody is reading settle too, and
 // is safe to run as often as you like (it is idempotent). An admin comp has no end date and is
@@ -32,11 +32,11 @@ async function main() {
   console.log(`  as of:    ${now.toISOString()}`);
   const due = await prisma.userRole.count({ where: { role: "landlord", subscriptionState: "active", subscriptionExpiresAt: { not: null, lte: now } } });
   if (!execute) {
-    console.log(`  would revert to the free tier: ${due} account(s). Re-run with --execute to do it.`);
+    console.log(`  would end access (paid period over): ${due} account(s). Re-run with --execute to do it.`);
     return;
   }
   const { settled } = await settleExpiredSubscriptions({ now, notify: false });
-  console.log(`  reverted to the free tier: ${settled} account(s).`);
+  console.log(`  ended access (paid period over): ${settled} account(s).`);
 }
 
 main()

@@ -233,8 +233,8 @@ model UserRole {
   context           ListingType?       // tenant_buyer only: "rent" | "sale"
   documentUrl         String?    // Basic Trust Layer — ID/utility bill, submitted by landlord/service-provider
   documentSubmittedAt DateTime?
-  /// When a PAID subscription on this role runs out (the role then reverts to the free tier,
-  /// see lib/subscription-settle.js). NULL means no expiry: an admin comp, or no subscription.
+  /// When a PAID subscription on this role runs out (the role then has no plan and no listing
+  /// slots; there is no free tier, see lib/subscription-settle.js). NULL means no expiry: an admin comp, or no subscription.
   subscriptionExpiresAt DateTime?
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt

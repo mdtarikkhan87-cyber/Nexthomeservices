@@ -9,7 +9,7 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
 const {
   PLANS,
-  FREE_PLAN,
+  NO_PLAN_SLOTS,
   CANCELLATION_WINDOW_DAYS,
   PLACEHOLDER_CANCELLATION_FEE_KOBO,
   ALLOWANCE_WINDOW_DAYS,
@@ -157,7 +157,8 @@ function quoteDowngrade({ current, targetKey, now, plans = PLANS }) {
   if (!have || have.cancellable === false) {
     return { ok: false, code: "annual_locked", message: "Annual plans can't be cancelled or downgraded." };
   }
-  const target = targetKey === "free" ? FREE_PLAN : plans[targetKey];
+  // There is no free tier to drop to (PRD 6.5), so the only possible target is a lower PAID plan.
+  const target = plans[targetKey];
   if (!target) return { ok: false, code: "unknown_plan", message: "Unknown plan." };
   if (target.rank >= have.rank) return { ok: false, code: "not_a_downgrade", message: "That is not a lower plan." };
   return { ok: true, targetKey: target.key, effectiveAt: current.currentPeriodEnd, refundKobo: 0 };
@@ -166,7 +167,8 @@ function quoteDowngrade({ current, targetKey, now, plans = PLANS }) {
 // ---------------------------------------------------------------------------------------------
 // LISTING ALLOWANCE (Terms 4.2, 5.1, 5.4)
 //
-// slots   what the account's current plan allows: the free tier's, or the paid plan's.
+// slots   what the account's current plan allows: the paid plan's (or the paid default for an
+//         admin comp). With no active plan it is NO_PLAN_SLOTS (0): there is no free tier.
 // used    listings created in the rolling ALLOWANCE_WINDOW_DAYS ending now (each one occupies a slot
 //         for 28 days from ITS OWN creation date, so there is no calendar reset).
 // remaining = slots - used, never below zero. An account over its allowance after a downgrade keeps
@@ -174,7 +176,7 @@ function quoteDowngrade({ current, targetKey, now, plans = PLANS }) {
 // or the plan goes back up.
 // ---------------------------------------------------------------------------------------------
 function slotsFor({ roleActive, sub, now, plans = PLANS, paidFallbackSlots }) {
-  if (!roleActive) return FREE_PLAN.slots;
+  if (!roleActive) return NO_PLAN_SLOTS;
   // Access is on. A running paid plan says how many; an admin comp (no running plan) gets the paid default.
   if (isRunning(sub, now) && plans[sub.plan]) return plans[sub.plan].slots;
   return paidFallbackSlots ?? plans.monthly.slots;

@@ -43,13 +43,15 @@ export function PlanBillingSection() {
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="font-bold text-[var(--color-text-primary)]">
-                {paid ? `${data.planLabel} plan` : data.access.source === "admin" ? "Included by our team" : "Free plan"}
+                {paid ? `${data.planLabel} plan` : data.access.source === "admin" ? "Included by our team" : "No plan yet"}
               </p>
-              <StatusBadge kind={data.access.active ? "verified" : "pending"} dense label={data.access.active ? "Active" : "Free"} />
+              <StatusBadge kind={data.access.active ? "verified" : "pending"} dense label={data.access.active ? "Active" : "No plan"} />
             </div>
             <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
               {paid ? `Runs until ${formatDate(data.currentPeriodEnd)}; it doesn’t renew by itself. ` : ""}
-              {data.allowance.used} of {data.allowance.slots} listing {data.allowance.slots === 1 ? "slot" : "slots"} used in the last {data.allowance.windowDays} days.
+              {data.access.active
+                ? `${data.allowance.used} of ${data.allowance.slots} listing ${data.allowance.slots === 1 ? "slot" : "slots"} used in the last ${data.allowance.windowDays} days.`
+                : "You need a plan (Monthly or Annual) before you can post a listing."}
             </p>
             {paid && c?.allowed && (
               <p className="mt-2 text-sm text-[var(--color-text-secondary)]">
@@ -63,8 +65,8 @@ export function PlanBillingSection() {
             )}
             {open > 0 && <p className="mt-2 text-sm font-semibold text-[var(--color-text-primary)]">{open === 1 ? "A refund is" : `${open} refunds are`} on its way to you.</p>}
             <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1.5">
-              <Link href="/dashboard/subscription" className={link}>{paid ? "Manage plan" : "See plans and upgrade"}</Link>
-              {paid && c?.allowed && <Link href="/dashboard/subscription#manage" className={link}>Cancel or downgrade</Link>}
+              <Link href="/dashboard/subscription" className={link}>{data.access.active ? "Manage plan" : "Choose a plan"}</Link>
+              {paid && c?.allowed && <Link href="/dashboard/subscription#manage" className={link}>Cancel plan</Link>}
               {data.refunds.length > 0 && <Link href="/dashboard/subscription#refunds" className={link}>Refunds</Link>}
             </div>
           </>

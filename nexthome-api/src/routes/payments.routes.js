@@ -132,9 +132,11 @@ router.post("/subscription/cancel", async (req, res) => {
   });
 });
 
-// POST /payments/subscription/downgrade   body: { plan: "free" | <a lower plan> } — Terms 5.6: no
-// refund; the lower plan starts when the paid period ends. Refused for annual plans (5.9).
-router.post("/subscription/downgrade", [body("plan").isString().isIn(["free", ...Object.keys(PLANS)])], async (req, res) => {
+// POST /payments/subscription/downgrade   body: { plan: <a lower PAID plan> } — Terms 5.6: no
+// refund; the lower plan starts when the paid period ends. Refused for annual plans (5.9). There is
+// no free tier to downgrade to (PRD 6.5), so with today's two plans nothing qualifies; a monthly
+// plan that should not continue simply runs out (or is cancelled).
+router.post("/subscription/downgrade", [body("plan").isString().isIn(Object.keys(PLANS))], async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
   await settleExpiredSubscriptions({ userId: req.user.sub });

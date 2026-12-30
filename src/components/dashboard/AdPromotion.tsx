@@ -2,17 +2,20 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/Button";
 import { StatusBanner } from "@/components/ui/StatusBanner";
 import { PostedLabel } from "@/components/property/AdSignals";
 import { apiRenewListing } from "@/lib/listings-client";
+import { ApiError } from "@/lib/backend-client";
 import { fetchSubscriptionOverview, formatDate, formatKobo, startBoldCheckout, AddonInfo } from "@/lib/subscription-client";
 import type { PropertyListing } from "@/lib/types";
 
 // The two things an advertiser can do to get an ad seen, on the ad's own management page:
 //   Bold Ad (Terms 4.3): a paid add-on for THIS ad, highlighted and listed above ordinary ads.
-//   Renew (Terms 4.12): free; moves the ad back up the new listings WITHOUT resetting
-//   "Posted N days ago" to "New Today".
+//   Renew (Terms 4.12): moves the ad back up the new listings WITHOUT resetting
+//   "Posted N days ago" to "New Today". Free, but only with an ACTIVE plan (paid or admin comp):
+//   without one the server answers PLAN_REQUIRED and this panel points to the Plans page instead.
 // What either costs, whether it is allowed right now and when Renew is next possible are all the
 // server's answers; this only shows them.
 
@@ -22,11 +25,18 @@ export function AdPromotion({ listing, onChanged }: { listing: PropertyListing; 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  // null = not known yet (the server enforces it either way).
+  const [hasPlan, setHasPlan] = useState<boolean | null>(null);
+  const router = useRouter();
 
   useEffect(() => {
     let alive = true;
     fetchSubscriptionOverview()
-      .then((o) => alive && setBold(o.addons.bold))
+      .then((o) => {
+        if (!alive) return;
+        setBold(o.addons.bold);
+        setHasPlan(o.access.active);
+      })
       .catch(() => undefined); // the panel simply shows no Bold price if this can't load
     return () => {
       alive = false;
@@ -68,6 +78,10 @@ export function AdPromotion({ listing, onChanged }: { listing: PropertyListing; 
       onChanged({ ...listing, renewedAt: updated.renewedAt, nextRenewAt: updated.nextRenewAt });
       setNotice("Renewed. Your ad is back at the top of the new listings. It still shows when it was first posted.");
     } catch (err) {
+      if (err instanceof ApiError && err.code === "PLAN_REQUIRED") {
+        setHasPlan(false);
+        return;
+      }
       setError(err instanceof Error ? err.message : "Couldn’t renew just now. Please try again.");
     } finally {
       setBusy(null);
@@ -108,10 +122,21 @@ export function AdPromotion({ listing, onChanged }: { listing: PropertyListing; 
         <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
           Moves your ad back up the new listings. It keeps its real posting date (<PostedLabel createdAt={listing.createdAt} />), so it won’t appear as “New Today”. Where it lands also depends on how quickly you reply to enquiries.
         </p>
-        <Button className="mt-2" size="dense" variant="secondary" loading={busy === "renew"} disabled={busy !== null || !canRenew} onClick={() => void renew()}>
-          Renew this ad
-        </Button>
-        {!canRenew && <p className="mt-1.5 text-xs text-[var(--color-text-secondary)]" data-testid="renew-next">You can renew again {formatDate(listing.nextRenewAt, true)}.</p>}
+        {hasPlan === false ? (
+          <div data-testid="renew-needs-plan">
+            <p className="mt-2 text-sm font-semibold text-[var(--color-text-primary)]">Your plan has ended. Renew your plan to renew this ad.</p>
+            <Button className="mt-2" size="dense" onClick={() => router.push("/dashboard/subscription")}>
+              Renew your plan
+            </Button>
+          </div>
+        ) : (
+          <>
+            <Button className="mt-2" size="dense" variant="secondary" loading={busy === "renew"} disabled={busy !== null || !canRenew} onClick={() => void renew()}>
+              Renew this ad
+            </Button>
+            {!canRenew && <p className="mt-1.5 text-xs text-[var(--color-text-secondary)]" data-testid="renew-next">You can renew again {formatDate(listing.nextRenewAt, true)}.</p>}
+          </>
+        )}
       </div>
     </section>
   );
