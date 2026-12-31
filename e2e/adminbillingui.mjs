@@ -231,7 +231,8 @@ await go("/admin/billing?tab=payments&page=2", "Page 2 of 3");
   await sleep(500);
   ok("a reload keeps the filters (selects and URL)", (await page.getByLabel("Status").inputValue()) === "failed" && (await page.getByLabel("Plan").inputValue()) === "annual" && params().status === "failed");
   await page.getByRole("button", { name: "Clear filters" }).first().click();
-  await until(async () => params().status === undefined);
+  // The address bar changes before React updates the dropdown: wait for all of it.
+  await until(async () => params().status === undefined && params().plan === undefined && (await page.getByLabel("Status").inputValue()) === "");
   ok("Clear filters empties the URL's filters", params().status === undefined && params().plan === undefined && (await page.getByLabel("Status").inputValue()) === "");
 }
 
@@ -286,7 +287,7 @@ await hasText("Ada Obi");
   ok("the note: hand-activated accounts are not listed", body.includes("activated by hand") && body.includes("aren’t listed here"));
   ok("three rows with Active, Expired and Cancelled", (await rows("Subscriptions").count()) === 3 && body.includes("Active") && body.includes("Expired") && body.includes("Cancelled"));
   const expired = await rows("Subscriptions").filter({ hasText: "Bola Ade" }).innerText();
-  ok("an expired plan shows its stored status when it differs", expired.includes("Stored status") && expired.includes("active"), expired);
+  ok("an expired plan shows its stored status when it differs", /stored status/i.test(expired) && expired.includes("active"), expired);
   ok("the amount and the last payment's ids", (await rows("Subscriptions").first().innerText()).includes("₦5,000") && body.includes("nh-fake-005") && body.includes("990005"));
   await page.getByLabel("Status").selectOption({ label: "Expired" });
   await until(async () => (await rows("Subscriptions").count()) === 1);
