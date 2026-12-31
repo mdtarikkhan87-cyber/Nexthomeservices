@@ -182,7 +182,18 @@ async function applyTransaction(data, { now = new Date() } = {}) {
       }
       const from = listing.boldUntil && listing.boldUntil.getTime() > now.getTime() ? listing.boldUntil : now;
       const boldUntil = new Date(from.getTime() + ADDONS[payment.purpose].periodDays * billing.DAY_MS);
-      const updated = await tx.listing.update({ where: { id: listing.id }, data: { boldUntil } });
+      // Conditional: only if the ad is still visible and its Bold period is what was read. If it was
+      // hidden (and its Bold time paused) a moment ago, the purchase can't be applied: full refund,
+      // exactly as if it had been hidden before the payment confirmed.
+      const applied = await tx.listing.updateMany({
+        where: { id: listing.id, status: "live", isPublished: true, availability: "available", boldUntil: listing.boldUntil, boldPausedSeconds: null },
+        data: { boldUntil },
+      });
+      if (applied.count === 0) {
+        const refund = await tx.refund.create({ data: { paymentId: payment.id, userId: payment.userId, amountKobo: payment.amount, reason: "stale_addon", status: "pending" } });
+        return { kind: "stale", refundId: refund.id };
+      }
+      const updated = await tx.listing.findUnique({ where: { id: listing.id } });
       return { kind: "addon", listing: updated, boldUntil };
     }
 
@@ -250,7 +261,7 @@ async function sendAddonConfirmation(payment, listing, boldUntil) {
   await sendEmail({
     to: user.email,
     subject: `Your ${addon.label} is live`,
-    html: `<p>Hi ${user.name},</p><p>Thank you. We received ${naira(payment.amount)} and your ad <strong>${listing.title}</strong> is now a <strong>${addon.label}</strong> until <strong>${boldUntil.toDateString()}</strong>. It is highlighted and listed above ordinary ads on the same page. Add-ons are not refundable once applied.</p><p>Your plan and billing: <a href="${link}">${link}</a></p><p>Questions: ${CONTACT_EMAIL}</p>`,
+    html: `<p>Hi ${user.name},</p><p>Thank you. We received ${naira(payment.amount)} and your ad <strong>${listing.title}</strong> is now a <strong>${addon.label}</strong> until <strong>${boldUntil.toDateString()}</strong> while it stays visible. It is highlighted and listed above ordinary ads on the same page. If you unpublish the ad, mark it rented or sold, or it goes back to review after an edit, the Bold time left is paused and starts again when the ad is visible again. Add-ons are not refundable once applied.</p><p>Your plan and billing: <a href="${link}">${link}</a></p><p>Questions: ${CONTACT_EMAIL}</p>`,
   });
 }
 

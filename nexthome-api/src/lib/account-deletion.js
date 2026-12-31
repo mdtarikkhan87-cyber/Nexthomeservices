@@ -1,5 +1,6 @@
 const prisma = require("./prisma");
 const { revokeAllForUser } = require("./refresh-tokens");
+const { pauseBoldForLandlord } = require("./listing-write");
 const { ACTOR, publishAccountChange, publishListingChange, publishServiceChange, publishAdChange } = require("./realtime");
 
 // ACCOUNT DELETION, step 1 of 2: the owner asks (this file); the purge later
@@ -37,15 +38,18 @@ function pendingMessage(scheduledFor) {
 async function requestDeletion(userId, now = new Date()) {
   const scheduledFor = graceEndsAt(now);
 
-  await prisma.$transaction([
-    prisma.user.update({
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
       where: { id: userId },
       data: { deletionRequestedAt: now, deletionScheduledFor: scheduledFor },
-    }),
-    prisma.listing.updateMany({ where: { landlordId: userId }, data: { isPublished: false } }),
-    prisma.serviceListing.updateMany({ where: { providerId: userId }, data: { isPublished: false } }),
-    prisma.advertisement.updateMany({ where: { advertiserId: userId }, data: { isPublished: false } }),
-  ]);
+    });
+    // Hiding the listings pauses any Bold time they have left (lib/ad-rules.js, BOLD PAUSE); it
+    // starts again only if the deletion is cancelled and the owner publishes the ad again.
+    await pauseBoldForLandlord(tx, userId, now);
+    await tx.listing.updateMany({ where: { landlordId: userId }, data: { isPublished: false } });
+    await tx.serviceListing.updateMany({ where: { providerId: userId }, data: { isPublished: false } });
+    await tx.advertisement.updateMany({ where: { advertiserId: userId }, data: { isPublished: false } });
+  });
 
   // Committed. Everything below is best-effort tidying: the request has already
   // succeeded, so a failure here must not turn it into an error.

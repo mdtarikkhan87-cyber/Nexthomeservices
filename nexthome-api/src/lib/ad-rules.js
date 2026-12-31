@@ -126,6 +126,30 @@ const isBoosted = (listing, now) => BOOSTED_RULES.some((rule) => rule(listing, n
 const isExemptFromExclusion = (listing, now) => isBoosted(listing, now);
 
 // ---------------------------------------------------------------------------------------------
+// BOLD PAUSE (client, 2026-12-31): Bold time only runs while the ad can be seen.
+//
+// An ad is VISIBLE when it is approved (status live), published and available: the same test
+// search uses. When a Bold ad stops being visible (the owner unpublishes it or marks it rented or
+// sold, an edit sends it back to review, an admin rejects it, the account asks to be deleted), the
+// time left is stored in boldPausedSeconds and boldUntil is cleared, so it is not Bold anywhere
+// while hidden. When it is visible again the time left starts running from that moment. There is
+// no limit on how long an ad can stay paused, and pausing many times never adds or loses time.
+// lib/listing-write.js applies this on every write that can change visibility.
+// ---------------------------------------------------------------------------------------------
+const isVisible = (l) => l.status === "live" && l.isPublished === true && l.availability === "available";
+
+/** The Bold fields to write when a listing changes from `before` to `after`; null when Bold is unaffected. */
+function boldPauseChange(before, after, now) {
+  if (isVisible(before) && !isVisible(after) && isBold(before, now)) {
+    return { boldUntil: null, boldPausedSeconds: Math.max(1, Math.ceil((before.boldUntil.getTime() - now.getTime()) / 1000)) };
+  }
+  if (isVisible(after) && before.boldPausedSeconds != null) {
+    return { boldUntil: new Date(now.getTime() + before.boldPausedSeconds * 1000), boldPausedSeconds: null };
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------
 // RANKING (Terms 4.3, 4.8, 4.12)
 //
 //   1. Bold Ads come first, above ordinary ads (4.3).
@@ -198,6 +222,8 @@ module.exports = {
   isBold,
   isBoosted,
   isExemptFromExclusion,
+  isVisible,
+  boldPauseChange,
   rankTime,
   rankScore,
   rankListings,

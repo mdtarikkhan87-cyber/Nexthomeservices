@@ -361,6 +361,15 @@ subscription. It needs an active paid plan and a live, published, available list
 A payment that can no longer be applied when it confirms (plan ended, ad deleted) is refunded in
 full (`Refund.reason = stale_addon`). Treated as non-refundable once applied.
 
+**Bold time pauses while the ad is hidden** (client, 2026-12-31). The ad is visible when it is
+approved, published and available (the same test search uses). When a Bold ad stops being visible
+(unpublished, marked rented/sold, sent back to review by an edit, rejected by an admin, or hidden by an
+account deletion request) the time left goes into `Listing.boldPausedSeconds` and `boldUntil` is
+cleared; when it is visible again `boldUntil = now + that time`. No limit on how long it can stay
+paused, and a rejected ad keeps its time (refunds are the client's call). Every such write goes through
+`src/lib/listing-write.js`, a conditional update that re-reads and retries on a concurrent change.
+Only the owner sees `boldPausedSeconds`.
+
 **Renew.** `POST /listings/:id/renew` sets `Listing.renewedAt = now`, at most once per 24 hours
 (including the first 24 hours after posting). It never touches `createdAt`, so "Posted N days ago" is
 unchanged and the ad never becomes "New Today". Free; uses no listing slot.

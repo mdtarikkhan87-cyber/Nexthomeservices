@@ -4,6 +4,7 @@ const { body, query, param, validationResult } = require("express-validator");
 
 const prisma = require("../lib/prisma");
 const { toListItem } = require("../lib/listing-view");
+const { updateListingVisibility } = require("../lib/listing-write");
 const { ACTOR, getSaverIds, publishListingChange, publishListingRemoved, publishAdminQueueChange } = require("../lib/realtime");
 const { deriveListingTitle } = require("../lib/listing-title");
 const { getListingAllowance } = require("../lib/listing-allowance");
@@ -305,7 +306,7 @@ router.get("/mine", authenticate, requireRole("landlord"), async (req, res) => {
     orderBy: { createdAt: "desc" },
   });
   const now = new Date();
-  res.json(listings.map((l) => ({ ...toListItem(l), boldUntil: l.boldUntil, nextRenewAt: renewStatus(l, now).nextRenewAt })));
+  res.json(listings.map((l) => ({ ...toListItem(l), boldUntil: l.boldUntil, boldPausedSeconds: l.boldPausedSeconds, nextRenewAt: renewStatus(l, now).nextRenewAt })));
 });
 
 // -----------------------------------------------------------------------
@@ -383,7 +384,11 @@ router.get(
     const stats = (await getAdvertiserStats([listing.landlordId])).get(listing.landlordId);
     const extras = { isBold: isBold(listing, new Date()), landlordResponse: publicResponse(stats) };
     if (isOwner) extras.nextRenewAt = renewStatus(listing, new Date()).nextRenewAt;
-    else delete listing.boldUntil; // only the owner sees when the paid period ends
+    else {
+      // only the owner sees when the paid period ends, and how much is kept while it is hidden
+      delete listing.boldUntil;
+      delete listing.boldPausedSeconds;
+    }
 
     if (listing.status === "live" && !req.user) {
       return res.json({ ...redactForAnonymous(listing), ...extras });
@@ -413,63 +418,72 @@ router.patch(
   async (req, res) => {
     if (!checkValidation(req, res)) return;
 
-    const existing = await prisma.listing.findUnique({ where: { id: req.params.id } });
-    if (!existing) {
-      return res.status(404).json({ message: "Listing not found." });
-    }
-    if (existing.landlordId !== req.user.sub) {
-      return res.status(403).json({ message: "You don't own this listing." });
-    }
-
-    // Only allow updating a fixed set of fields — never let the request
-    // body silently overwrite landlordId, status, or viewCount.
-    // `availability` ("is it still on the market") and `isPublished` ("does the
-    // owner want it shown") are owner-controlled; moderation `status` stays
-    // admin-only and is deliberately absent.
     const { description, price, bedrooms, bathrooms, availability, isPublished, photoUrl, galleryUrls } = req.body;
 
-    // A rental can be "rented" and a sale can be "sold" — not the other way
-    // round. "available" is valid for both.
-    if (
-      (availability === "rented" && existing.type !== "rent") ||
-      (availability === "sold" && existing.type !== "sale")
-    ) {
-      return res.status(400).json({
-        message: existing.type === "rent" ? "A rental can only be marked as rented." : "A property for sale can only be marked as sold.",
-      });
-    }
-    // The title is re-derived on every edit (not only when bedrooms changes),
-    // so a row saved before titles were derived is corrected the next time
-    // its owner touches it.
-    const title = deriveListingTitle({
-      bedrooms: bedrooms ?? existing.bedrooms,
-      propertyType: existing.propertyType,
-      occupancyType: existing.occupancyType,
-    });
-    // RE-REVIEW. What the public sees and the admin approved is the content:
-    // description, price, bedrooms, bathrooms and photos. If an owner changes
-    // any of those on a LIVE listing, it goes back to review (and loses the
-    // Verified badge until approved again), exactly like a new listing, instead
-    // of publishing the edit unchecked. Only an actual change counts: saving the
-    // form with the same values leaves it live. The owner-only toggles
-    // (availability: rented/sold, isPublished) never trigger review.
-    const same = (a, b) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
-    const contentChanged =
-      (description !== undefined && String(description).trim() !== String(existing.description).trim()) ||
-      (price !== undefined && Number(price) !== existing.price) ||
-      (bedrooms !== undefined && Number(bedrooms) !== existing.bedrooms) ||
-      (bathrooms !== undefined && Number(bathrooms) !== existing.bathrooms) ||
-      (photoUrl !== undefined && photoUrl !== existing.photoUrl) ||
-      (galleryUrls !== undefined && !same(galleryUrls, existing.galleryUrls));
-    const sendBackToReview = contentChanged && existing.status === "live";
+    // The change is worked out from the listing as it is at the moment of the write, and applied
+    // with a conditional update that also pauses or resumes Bold time when the ad stops or starts
+    // being visible (lib/listing-write.js). On a concurrent change it is simply worked out again.
+    const result = await updateListingVisibility(req.params.id, (existing) => {
+      if (existing.landlordId !== req.user.sub) {
+        return { error: [403, { message: "You don't own this listing." }] };
+      }
 
-    const updated = await prisma.listing.update({
-      where: { id: req.params.id },
-      data: {
-        title, description, price, bedrooms, bathrooms, availability, isPublished, photoUrl, galleryUrls,
-        ...(sendBackToReview && { status: "pending_review", verified: false }),
-      },
+      // Only allow updating a fixed set of fields — never let the request
+      // body silently overwrite landlordId, status, or viewCount.
+      // `availability` ("is it still on the market") and `isPublished` ("does the
+      // owner want it shown") are owner-controlled; moderation `status` stays
+      // admin-only and is deliberately absent.
+
+      // A rental can be "rented" and a sale can be "sold" — not the other way
+      // round. "available" is valid for both.
+      if (
+        (availability === "rented" && existing.type !== "rent") ||
+        (availability === "sold" && existing.type !== "sale")
+      ) {
+        return {
+          error: [400, { message: existing.type === "rent" ? "A rental can only be marked as rented." : "A property for sale can only be marked as sold." }],
+        };
+      }
+      // The title is re-derived on every edit (not only when bedrooms changes),
+      // so a row saved before titles were derived is corrected the next time
+      // its owner touches it.
+      const title = deriveListingTitle({
+        bedrooms: bedrooms ?? existing.bedrooms,
+        propertyType: existing.propertyType,
+        occupancyType: existing.occupancyType,
+      });
+      // RE-REVIEW. What the public sees and the admin approved is the content:
+      // description, price, bedrooms, bathrooms and photos. If an owner changes
+      // any of those on a LIVE listing, it goes back to review (and loses the
+      // Verified badge until approved again), exactly like a new listing, instead
+      // of publishing the edit unchecked. Only an actual change counts: saving the
+      // form with the same values leaves it live. The owner-only toggles
+      // (availability: rented/sold, isPublished) never trigger review.
+      const same = (a, b) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+      const contentChanged =
+        (description !== undefined && String(description).trim() !== String(existing.description).trim()) ||
+        (price !== undefined && Number(price) !== existing.price) ||
+        (bedrooms !== undefined && Number(bedrooms) !== existing.bedrooms) ||
+        (bathrooms !== undefined && Number(bathrooms) !== existing.bathrooms) ||
+        (photoUrl !== undefined && photoUrl !== existing.photoUrl) ||
+        (galleryUrls !== undefined && !same(galleryUrls, existing.galleryUrls));
+      const sendBackToReview = contentChanged && existing.status === "live";
+
+      return {
+        sendBackToReview,
+        data: {
+          title, description, price, bedrooms, bathrooms, availability, isPublished, photoUrl, galleryUrls,
+          ...(sendBackToReview && { status: "pending_review", verified: false }),
+        },
+      };
     });
+    if (result.notFound) {
+      return res.status(404).json({ message: "Listing not found." });
+    }
+    if (result.error) {
+      return res.status(result.error[0]).json(result.error[1]);
+    }
+    const { listing: updated, sendBackToReview } = result;
 
     // Committed. Covers rented/sold, unpublish/republish and edits: the owner's
     // other tabs update, and anyone who saved it is told to refresh their Saved list.
@@ -540,7 +554,7 @@ router.post(
 
     const updated = await prisma.listing.findUnique({ where: { id: existing.id } });
     await publishListingChange(updated, ACTOR.SELF);
-    res.json({ ...toListItem(updated), boldUntil: updated.boldUntil, nextRenewAt: renewStatus(updated, now).nextRenewAt });
+    res.json({ ...toListItem(updated), boldUntil: updated.boldUntil, boldPausedSeconds: updated.boldPausedSeconds, nextRenewAt: renewStatus(updated, now).nextRenewAt });
   },
 );
 

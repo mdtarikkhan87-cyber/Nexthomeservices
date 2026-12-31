@@ -274,6 +274,8 @@ export interface PropertyListing {
   renewedAt?: string;
   /** Owner only: when the Bold period ends. */
   boldUntil?: string;
+  /** Owner only: Bold time kept (in seconds) while the ad is hidden; it runs again once the ad is visible. */
+  boldPausedSeconds?: number;
   /** Owner only: the earliest the ad can be renewed again. */
   nextRenewAt?: string;
   /** The advertiser's public response rate. */

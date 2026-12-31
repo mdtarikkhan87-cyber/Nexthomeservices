@@ -8,8 +8,9 @@ const { isBold } = require("./ad-rules");
 // When galleries were inline base64 this was the difference between a 9 MB
 // and a few-KB list response; with S3 URLs it's still the right shape.
 function toListItem(listing) {
-  // boldUntil (when the paid period ends) is the owner's business: the public only learns isBold.
-  const { galleryUrls, boldUntil, ...rest } = listing;
+  // boldUntil (when the paid period ends) and boldPausedSeconds (Bold time kept while the ad is
+  // hidden) are the owner's business: the public only learns isBold.
+  const { galleryUrls, boldUntil, boldPausedSeconds, ...rest } = listing;
   // isBold is computed here, once, so every list and detail response agrees on whether a Bold
   // Ad is still running (boldUntil alone would make each client compare dates itself).
   return { ...rest, galleryCount: Math.max(galleryUrls ? galleryUrls.length : 0, 1), isBold: isBold(listing, new Date()) };

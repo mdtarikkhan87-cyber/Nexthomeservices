@@ -388,6 +388,10 @@ model Listing {
   /// BOLD AD (Terms 4.3): while this is in the future the listing is a Bold Ad. A paid add-on,
   /// separate from the subscription; see lib/payment-plans.js (ADDONS.bold) and lib/ad-rules.js.
   boldUntil   DateTime?
+  /// BOLD PAUSE: while the ad is hidden (unpublished, rented/sold, in review, rejected) its Bold time
+  /// does not run. The seconds that were left are kept here and boldUntil is empty; when the ad is
+  /// visible again boldUntil = that moment + these seconds, and this is cleared (lib/ad-rules.js).
+  boldPausedSeconds Int?
   /// RENEW (Terms 4.12): set each time the owner renews. Only the RANKING reads it (the later of
   /// this and createdAt); createdAt, and so the "Posted X days ago" badge, never changes.
   renewedAt   DateTime?

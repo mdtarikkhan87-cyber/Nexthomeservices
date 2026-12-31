@@ -87,6 +87,13 @@ export default function ListingManagementDetail({ params }: PageProps<"/dashboar
   const shared = isShared(listing) ? listing.shared : undefined;
   const rooms = roomsOf(listing);
 
+  // Hiding or showing the ad can pause or restart its Bold time on the server, so after such a
+  // change the page quietly reloads the listing to show the Bold state as it now is.
+  const refreshListing = () =>
+    apiFetchListingById(id, { countView: false })
+      .then((fresh) => setListing(fresh))
+      .catch(() => {});
+
   // Toggling a room calls the real backend, then updates this page's own
   // copy of the listing so the UI reflects it immediately — no shared
   // context needed, since this is the only page that manages room status.
@@ -121,6 +128,7 @@ export default function ListingManagementDetail({ params }: PageProps<"/dashboar
     try {
       await apiUpdateListing(listing.id, { availability });
       setListing((prev) => (prev ? { ...prev, availability } : prev));
+      void refreshListing();
       void refetchMyListings();
     } catch (err) {
       setAvailabilityError(err instanceof Error ? err.message : "Couldn't update availability. Try again.");
@@ -142,6 +150,7 @@ export default function ListingManagementDetail({ params }: PageProps<"/dashboar
     try {
       await apiUpdateListing(listing.id, { isPublished });
       setListing((prev) => (prev ? { ...prev, isPublished } : prev));
+      void refreshListing();
       void refetchMyListings();
       setPublishNotice(isPublished ? "Your listing is published again." : "Your listing is unpublished and hidden from public view.");
     } catch (err) {
@@ -193,7 +202,10 @@ export default function ListingManagementDetail({ params }: PageProps<"/dashboar
       // say so, rather than leaving "Live" on screen for a hidden listing.
       const wentBackToReview = listing.status === "live" && updated.status === "pending-review";
       setListing((prev) => (prev ? { ...prev, ...patch, title: updated.title, status: updated.status, verified: updated.verified } : prev));
-      if (wentBackToReview) setPublishNotice("Your changes need review again. The listing is hidden from search until our team approves it.");
+      if (wentBackToReview) {
+        setPublishNotice("Your changes need review again. The listing is hidden from search until our team approves it.");
+        void refreshListing();
+      }
       void refetchMyListings();
       setEditing(false);
     } catch (err) {

@@ -8,6 +8,7 @@ const { processRefund } = require("../lib/payments");
 const { COMPANY_DOCUMENTS, formatDateOnly } = require("../lib/identity");
 const { authenticate, requireAdmin } = require("../middleware/auth.middleware");
 const { captureError } = require("../lib/monitoring");
+const { updateListingVisibility } = require("../lib/listing-write");
 const {
   ACTOR,
   publishRoleChange,
@@ -661,7 +662,16 @@ router.patch(
     }
 
     try {
-      const updated = await model.update({ where: { id }, data });
+      // A property listing goes through the shared write (lib/listing-write.js): rejecting a live
+      // Bold ad pauses its Bold time, approving it (published and available) starts it again.
+      let updated;
+      if (kind === "property") {
+        const r = await updateListingVisibility(id, () => ({ data }));
+        if (r.notFound) throw new Error("not found");
+        updated = r.listing;
+      } else {
+        updated = await model.update({ where: { id }, data });
+      }
       // The new public URL is saved; only now remove the private copy. A failure
       // here is logged, not fatal - the leftover object stays private.
       if (pendingKeyToDelete) {
