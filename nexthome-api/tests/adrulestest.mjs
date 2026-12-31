@@ -91,6 +91,7 @@ ok("ALL of that advertiser's ads are hidden, not just one", hidden([L("x1", "A")
 ok("BOOSTED (active Bold) ad of the same low responder is NOT hidden", hidden([L("x", "A"), L("xb", "A", { boldUntil: ago(-D) })], { A: mk(0, 6) }) === "x" && order([L("x", "A"), L("xb", "A", { boldUntil: ago(-D) })], { A: mk(0, 6) }) === "xb");
 ok("…and once the Bold period ends the exemption ends with it", hidden([L("xb", "A", { boldUntil: ago(1) })], { A: mk(0, 6) }) === "xb");
 ok("an advertiser with no enquiries is never hidden", hidden([L("n", "A")], {}) === "");
+ok("CONFIRMED BY THE CLIENT: Bold and Boosted are one feature (the flag is on, and an active Bold ad is Boosted)", R.BOLD_COUNTS_AS_BOOSTED === true && R.isBoosted({ boldUntil: ago(-D) }, now) && !R.isBoosted({ boldUntil: ago(1) }, now) && !R.isBoosted({ boldUntil: null }, now));
 // The exemption is ONE switch: prove it by loading a copy of the module with the flag flipped.
 const src = fs.readFileSync(API + "/src/lib/ad-rules.js", "utf8").replace("const BOLD_COUNTS_AS_BOOSTED = true;", "const BOLD_COUNTS_AS_BOOSTED = false;");
 const m = new Module("copy"); m.paths = Module._nodeModulePaths(API + "/src/lib"); m._compile(src, API + "/src/lib/ad-rules-copy.js");
