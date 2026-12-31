@@ -131,6 +131,7 @@ interface BackendListing {
   isBold?: boolean;
   renewedAt?: string | null;
   boldUntil?: string | null;
+  boldPausedSeconds?: number | null;
   nextRenewAt?: string | null;
   landlordResponse?: LandlordResponse;
 }
@@ -160,6 +161,7 @@ function toFrontendListing(b: BackendListing): PropertyListing {
     isBold: b.isBold ?? false,
     renewedAt: b.renewedAt ?? undefined,
     boldUntil: b.boldUntil ?? undefined,
+    boldPausedSeconds: b.boldPausedSeconds ?? undefined,
     nextRenewAt: b.nextRenewAt ?? undefined,
     landlordResponse: b.landlordResponse,
     availability: b.availability ?? "available",

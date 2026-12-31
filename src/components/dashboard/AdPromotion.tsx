@@ -19,6 +19,15 @@ import type { PropertyListing } from "@/lib/types";
 // What either costs, whether it is allowed right now and when Renew is next possible are all the
 // server's answers; this only shows them.
 
+/** Bold time kept while the ad is hidden: whole days to the nearest day ("28 days" right after buying,
+    not "27"), and hours once less than a day is left ("5 hours"). */
+function pausedTimeLeft(seconds: number): string {
+  const days = Math.round(seconds / 86400);
+  if (seconds >= 86400) return `${days} ${days === 1 ? "day" : "days"}`;
+  const hours = Math.max(1, Math.floor(seconds / 3600));
+  return `${hours} ${hours === 1 ? "hour" : "hours"}`;
+}
+
 export function AdPromotion({ listing, onChanged }: { listing: PropertyListing; onChanged: (l: PropertyListing) => void }) {
   const [bold, setBold] = useState<AddonInfo | null>(null);
   const [busy, setBusy] = useState<"bold" | "renew" | null>(null);
@@ -45,10 +54,18 @@ export function AdPromotion({ listing, onChanged }: { listing: PropertyListing; 
 
   const onMarket = listing.status === "live" && listing.isPublished !== false && listing.availability === "available";
   if (!onMarket) {
+    const paused = listing.boldPausedSeconds;
     return (
       <section aria-labelledby="promote" className="mt-6 rounded-[var(--radius-card)] border border-[var(--color-border-hairline)] bg-[var(--color-surface-raised)] p-5 shadow-[var(--elevation-xs)]">
         <h2 id="promote" className="text-lg font-bold text-[var(--color-text-primary)]">Promote this ad</h2>
-        <p className="mt-1.5 text-sm text-[var(--color-text-secondary)]">Bold Ads and Renew are available once this ad is live, published and still available.</p>
+        {paused ? (
+          <div data-testid="bold-paused" className="mt-1.5">
+            <p className="text-sm font-semibold text-[var(--color-brand-primary)]">Bold paused: {pausedTimeLeft(paused)} left</p>
+            <p className="mt-1 text-sm text-[var(--color-text-secondary)]">Bold time doesn’t run while this ad is hidden. It starts again when the ad is live, published and still available.</p>
+          </div>
+        ) : (
+          <p className="mt-1.5 text-sm text-[var(--color-text-secondary)]">Bold Ads and Renew are available once this ad is live, published and still available.</p>
+        )}
       </section>
     );
   }

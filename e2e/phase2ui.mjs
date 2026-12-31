@@ -219,6 +219,27 @@ await bp.waitForURL(new RegExp(`/dashboard/listings/${LB}`));
 await bp.getByTestId("bold-until").waitFor({ timeout: 15000 });
 await bp.getByRole("button", { name: /Extend by 28 days/ }).waitFor({ timeout: 15000 });
 ok("the manage page shows the Bold pill, when it ends, and offers to extend", (await bp.getByTestId("bold-pill").count()) >= 1 && /Extend by 28 days/.test(await bp.getByTestId("ad-promotion").innerText()));
+// Bold pause (client, 2026-12-31): hiding the ad pauses its Bold time; showing it again restarts it.
+await bp.getByRole("button", { name: "Unpublish" }).click();
+await bp.getByRole("alertdialog").getByRole("button", { name: "Unpublish" }).click(); // the confirmation
+await bp.getByTestId("bold-paused").waitFor({ timeout: 15000 });
+b = await bp.getByTestId("bold-paused").innerText();
+ok("UNPUBLISH a Bold ad: 'Bold paused: 28 days left', and that the time doesn't run while hidden (no reload needed)", /Bold paused: 28 days left/.test(b) && /doesn’t run while this ad is hidden/.test(b) && (await bp.getByTestId("bold-pill").count()) === 0, b.replace(/\n/g, " | "));
+await bp.screenshot({ path: SHOTS + "/p2-bold-paused.png", fullPage: true });
+await bp.getByRole("button", { name: "Publish again" }).click();
+await bp.getByRole("button", { name: /Extend by 28 days/ }).waitFor({ timeout: 15000 });
+ok("PUBLISH AGAIN: Bold again (pill, end date, Extend), the paused note gone", (await bp.getByTestId("bold-pill").count()) >= 1 && (await bp.getByTestId("bold-until").count()) === 1 && (await bp.getByTestId("bold-paused").count()) === 0);
+await bp.getByRole("button", { name: "Mark as rented" }).click();
+await bp.getByTestId("bold-paused").waitFor({ timeout: 15000 });
+ok("MARK AS RENTED pauses it the same way", /Bold paused: 28 days left/.test(await bp.getByTestId("bold-paused").innerText()));
+await bp.getByRole("button", { name: "Mark as available" }).click();
+await bp.getByRole("button", { name: /Extend by 28 days/ }).waitFor({ timeout: 15000 });
+ok("…and available again restarts it", (await bp.getByTestId("bold-pill").count()) >= 1 && (await bp.getByTestId("bold-paused").count()) === 0);
+const LH = await liveListing(B, 3, { ageMs: 40 * DAY });
+await prisma.listing.update({ where: { id: LH }, data: { isPublished: false, boldPausedSeconds: 5 * 3600 } });
+await bp.goto(WEB + `/dashboard/listings/${LH}`, { waitUntil: "networkidle" });
+await bp.getByTestId("bold-paused").waitFor({ timeout: 15000 });
+ok("with less than a day kept it counts in hours ('Bold paused: 5 hours left')", /Bold paused: 5 hours left/.test(await bp.getByTestId("bold-paused").innerText()));
 // No free tier: the only landlord with an ad but no plan is one whose paid plan has run out.
 const F2 = await newLandlord("p2ui-f2"); await pay(F2, "monthly"); const LF2 = await liveListing(F2, 1); await ageContract(F2.id, 31 * DAY);
 const f2p = await open(F2);
