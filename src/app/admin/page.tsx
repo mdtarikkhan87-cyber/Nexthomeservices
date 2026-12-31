@@ -134,11 +134,11 @@ export default function AdminOverviewPage() {
   // there is nothing real to count here without inventing a state that
   // doesn't exist in the model.
 
-  // "Oldest" pending items, in the absence of any created/submitted
-  // timestamp anywhere in this mock data (AdminUser, PropertyListing,
-  // ServiceListing all lack one) — array order stands in for it, same
-  // placeholder-not-silent spirit as the rest of this mock layer. Users
-  // before listings is an arbitrary but fixed, stated tiebreak.
+  // The first three pending items in the order the API returns them. The admin
+  // list types carry no submitted-at time, so this is NOT "oldest first": users
+  // come oldest account first, listings newest first within each kind
+  // (properties, then services, then ads). Users before listings is an
+  // arbitrary but fixed, stated tiebreak.
   const attentionItems: AttentionItem[] = [
     ...users.flatMap((user) =>
       user.roles
@@ -152,7 +152,7 @@ export default function AdminOverviewPage() {
     <div>
       <h1 className="text-2xl font-bold tracking-tight text-[var(--color-text-primary)]">Admin overview</h1>
       <p className="mt-1.5 text-[var(--color-text-secondary)]">
-        Manage users, listings, and complaints from the nav on the left.
+        Pending reviews, live listings and open complaints at a glance. Everything else is in the admin menu.
       </p>
 
       {/* Outside the gate below: it asks on its own, and neither failure hides the other. */}

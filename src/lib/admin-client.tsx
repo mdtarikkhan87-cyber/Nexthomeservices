@@ -7,12 +7,12 @@ import { authedRequest as apiAuthedRequest } from "./backend-client";
 import { ContentItemState, RoleName } from "./types";
 
 // ---------------------------------------------------------------------------
-// Admin data layer — real backend now (see nexthome-api/src/routes/admin.routes.js).
+// Admin data layer: real API data (see nexthome-api/src/routes/admin.routes.js).
 //
-// Shaped exactly like the mock layer it replaces: useAdminUsers(),
-// useAdminListings(), useAdminComplaints() are the same calls the admin
-// pages already make — only what's inside them changed. No admin page
-// reaches into a data source directly.
+// The users, listings, complaints and activity on the admin pages are read and
+// changed through here: useAdminUsers(), useAdminListings(),
+// useAdminComplaints() and useAdminActivity(). Billing has its own client
+// (admin-billing-client.ts).
 // ---------------------------------------------------------------------------
 
 // Same translation reasoning as every other -client.ts file: Prisma enums
@@ -284,8 +284,8 @@ export function useAdminUsers() {
     [refetch],
   );
 
-  // Stand-in for real payment processing (Stripe/Paystack), which isn't
-  // wired up yet — landlord-only, matching the backend's scoping of
+  // Manual activation by an admin (a comp), separate from Paystack payments: no
+  // payment is involved. Landlord-only, matching the backend's scoping of
   // subscriptionState to that one role.
   const setSubscription = useCallback(
     async (userId: string, action: "activate-subscription" | "deactivate-subscription") => {
@@ -404,10 +404,9 @@ export function useAdminListings() {
     };
   }, [refetch]);
 
-  // approveListing/rejectListing take only an id (matching the mock
-  // layer's exact signature) — kind is looked up from the currently loaded
-  // rows rather than asked for again, since the backend needs to know
-  // which table (Listing vs ServiceListing) to update.
+  // approveListing/rejectListing take only an id: the kind (property, service
+  // or advertisement) is looked up from the currently loaded rows, because the
+  // API route needs it to know what to update.
   const setStatus = useCallback(
     async (id: string, action: "approve" | "reject") => {
       const row = listings.find((r) => r.id === id);
@@ -549,10 +548,9 @@ interface AdminComplaintsContextValue extends AdminLoad {
 
 const AdminComplaintsContext = createContext<AdminComplaintsContextValue | null>(null);
 
-// A CONTEXT, same as the mock layer it replaces — admin/layout.tsx (not the
-// page components underneath it, which remount on every route change) is
-// what persists across navigation between sibling /admin/* routes, so this
-// is the one piece of admin state that actually needs to live there.
+// A CONTEXT: admin/layout.tsx (not the page components underneath it, which
+// remount on every route change) is what persists across navigation between
+// sibling /admin/* routes, so the complaints list is held there.
 export function AdminComplaintsProvider({ children }: { children: ReactNode }) {
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   // Bumped by a live "admin:queue-changed" (kind "complaint") to re-read the list.
