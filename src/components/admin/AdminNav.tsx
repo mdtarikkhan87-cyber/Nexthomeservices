@@ -12,6 +12,7 @@ const ADMIN_NAV_ITEMS = [
   { href: "/admin/listings", label: "Listings" },
   { href: "/admin/complaints", label: "Complaints" },
   { href: "/admin/messages", label: "Messages" },
+  { href: "/admin/billing", label: "Billing" },
   { href: "/admin/activity", label: "Activity" },
 ];
 
