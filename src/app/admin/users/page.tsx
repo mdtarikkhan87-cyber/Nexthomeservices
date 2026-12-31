@@ -126,9 +126,10 @@ export default function AdminUsersPage() {
                         ) : (
                           <p className="text-sm text-[var(--color-text-secondary)]">Waiting for document</p>
                         )}
-                        {/* Subscription isn't wired to real payments yet — this is the
-                            manual stand-in until Stripe/Paystack exists. Landlord-only,
-                            matching the backend's scoping of subscriptionState. */}
+                        {/* Manual activation by an admin (a comp), separate from Paystack payments: it sets the
+                            landlord role's subscription state with no payment behind it, so the activation
+                            itself does not show under Billing. Landlord-only, matching the backend's scoping
+                            of subscriptionState. */}
                         {row.role === "landlord" && (
                           <>
                             <StatusBadge

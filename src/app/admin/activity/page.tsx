@@ -12,7 +12,7 @@ export default function AdminActivityPage() {
     <div>
       <h1 className="text-2xl font-bold tracking-tight text-[var(--color-text-primary)]">Activity</h1>
       <p className="mt-1.5 text-[var(--color-text-secondary)]">
-        A real, persisted record of moderation actions across every admin session, newest first.
+        A persisted record of admin actions across every admin session, newest first.
       </p>
 
       <AdminLoadGate load={{ loadState, hasLoaded, reload }} what="activity" className="mt-6">
@@ -20,7 +20,7 @@ export default function AdminActivityPage() {
           <EmptyState
             className="mt-6"
             title="No activity yet"
-            description="Actions taken across Users, Listings, and Complaints will show up here."
+            description="Actions taken in Users, Listings, Complaints, Messages and Billing will show up here."
           />
         ) : (
           <ul className="mt-6 flex flex-col gap-1">

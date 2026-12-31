@@ -18,9 +18,10 @@ import { useAuth } from "@/lib/auth-context";
 //   isAdmin       → render the admin surface.
 //   not admin     → BLOCK. Unlike RoleScoped's "Add the X role" (a real,
 //     self-serve flow), there is no way to acquire admin from inside the
-//     product — it is a hardcoded placeholder (lib/admin.ts) reached only by
-//     signing in with that one email. So the way forward named here is just
-//     "log in with the admin account", not an in-place upgrade.
+//     product: it is a flag on the account (User.isAdmin) that no screen or
+//     API route grants, carried in the sign-in token and enforced by the
+//     API's requireAdmin. So the way forward named here is just "log in with
+//     the admin account", not an in-place upgrade.
 // ---------------------------------------------------------------------------
 
 export function AdminGate({ children }: { children: ReactNode }) {
