@@ -267,8 +267,13 @@ export function billingFilterProblem(tab: BillingTab, query: BillingQuery): stri
 
 // ---- Requests -------------------------------------------------------------------------
 
-export function fetchBillingPage<T extends BillingTab>(tab: T, query: BillingQuery): Promise<BillingPage<BillingItemByTab[T]>> {
-  const qs = new URLSearchParams({ page: String(query.page), pageSize: String(BILLING_PAGE_SIZE) });
+export function fetchBillingPage<T extends BillingTab>(
+  tab: T,
+  query: BillingQuery,
+  /** Only when a caller wants a different page size, e.g. 1 when all it needs is `total`. */
+  options: { pageSize?: number } = {},
+): Promise<BillingPage<BillingItemByTab[T]>> {
+  const qs = new URLSearchParams({ page: String(query.page), pageSize: String(options.pageSize ?? BILLING_PAGE_SIZE) });
   for (const [key, value] of Object.entries(query.filters)) if (value) qs.set(key, value);
   if (query.q) qs.set("q", query.q);
   return authedRequest<BillingPage<BillingItemByTab[T]>>(`/admin/billing/${tab}?${qs.toString()}`);

@@ -5,6 +5,7 @@ import { ReactNode, useState } from "react";
 import { AdminLoadGate } from "@/components/admin/AdminLoadError";
 import { AdReviewDialog } from "@/components/admin/AdReviewDialog";
 import { DocumentReviewDialog } from "@/components/admin/DocumentReviewDialog";
+import { FailedRefundsNotice } from "@/components/admin/FailedRefundsNotice";
 import { ListingReviewDialog } from "@/components/admin/ListingReviewDialog";
 import { Button } from "@/components/ui/Button";
 import { ConfirmationDialog } from "@/components/ui/ConfirmationDialog";
@@ -153,6 +154,9 @@ export default function AdminOverviewPage() {
       <p className="mt-1.5 text-[var(--color-text-secondary)]">
         Manage users, listings, and complaints from the nav on the left.
       </p>
+
+      {/* Outside the gate below: it asks on its own, and neither failure hides the other. */}
+      <FailedRefundsNotice className="mt-6" />
 
       {/* A failed load must not read as "0 pending, 0 live": the counts and the attention list
           only show once all three lists have loaded, and a failed refresh gets a notice. */}

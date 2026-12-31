@@ -177,7 +177,9 @@ ok("clicking Billing opens /admin/billing", new URL(page.url()).pathname === "/a
 ok("the heading says Billing", (await page.locator("h1").innerText()) === "Billing");
 ok("three tab links: Payments, Subscriptions, Refunds", (await page.getByRole("navigation", { name: "Billing sections" }).getByRole("link").allInnerTexts()).join(",") === "Payments,Subscriptions,Refunds");
 ok("Payments is the current tab", (await tabLink("Payments").getAttribute("aria-current")) === "page" && (await tabLink("Refunds").getAttribute("aria-current")) === null);
-ok("the first request: page 1, 25 per page, nothing else", JSON.stringify(log[0]?.params) === JSON.stringify({ page: "1", pageSize: "25" }), JSON.stringify(log[0]));
+// The first PAYMENTS request: Overview, visited above, asks for the failed-refund count first.
+const firstPayments = log.find((l) => l.tab === "payments");
+ok("the first request: page 1, 25 per page, nothing else", JSON.stringify(firstPayments?.params) === JSON.stringify({ page: "1", pageSize: "25" }), JSON.stringify(firstPayments));
 
 section("2. Payments: what a row shows");
 ok("25 rows on the first page", (await rows("Payments").count()) === 25);
